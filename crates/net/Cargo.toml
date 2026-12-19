@@ -1,0 +1,24 @@
+[package]
+name = "narcoleptic-net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+narcoleptic-assets.workspace = true
+narcoleptic-core.workspace = true
+narcoleptic-ecs.workspace = true
+narcoleptic-physics.workspace = true
+narcoleptic-scene.workspace = true
+anyhow.workspace = true
+crc32fast.workspace = true
+glam.workspace = true
+log.workspace = true
+postcard.workspace = true
+quinn.workspace = true
+rcgen.workspace = true
+ring.workspace = true
+rustls.workspace = true
+serde.workspace = true
+tokio.workspace = true

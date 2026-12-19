@@ -123,3 +123,32 @@ fn random_changes_match_a_simple_model() {
     }
     assert!(model.len() > 100);
 }
+
+#[test]
+fn changes_can_be_found() {
+    #[derive(Debug, Default, PartialEq, Component)]
+    struct Speed(f32);
+
+    let mut registry = narcoleptic_ecs::Registry::default();
+    let info = *registry.register::<Speed>();
+    let mut world = World::new();
+    let [a, b, c] = [1.0, 2.0, 3.0].map(|speed| world.spawn((Speed(speed),)));
+    assert_eq!(info.changed_since(&world, 0), [a, b, c]);
+
+    let time = world.advance_change_time();
+    assert!(info.changed_since(&world, time).is_empty());
+    let _ = *world.get::<Speed>(a).unwrap();
+    world.each::<&Speed>(|_, _| {});
+    assert!(info.changed_since(&world, time).is_empty());
+
+    world.get_mut::<Speed>(b).unwrap().0 = 5.0;
+    assert_eq!(info.changed_since(&world, time), [b]);
+    world.despawn(a);
+    assert_eq!(info.changed_since(&world, time), [b]);
+    assert_eq!(info.count(&world), 2);
+
+    let time = world.advance_change_time();
+    world.each::<&mut Speed>(|entity, speed| assert!(entity != a && speed.0 > 0.0));
+    world.insert(c, Speed(1.0));
+    assert_eq!(info.changed_since(&world, time).len(), 2);
+}

@@ -1,6 +1,6 @@
 # Narcoleptic
 
-Narcoleptic is a 3D game engine written in Rust. It can currently run scenes made of Blender models, with physics and sound, and let you walk around in them. See the [plan](docs/plan.md) and the [roadmap](docs/roadmap.md).
+Narcoleptic is a 3D game engine written in Rust. It can currently run scenes made of Blender models, with physics and sound, and let you walk around in them, alone or with others. See the [plan](docs/plan.md) and the [roadmap](docs/roadmap.md).
 
 ```sh
 cargo run                                      # run the demo scene
@@ -27,6 +27,20 @@ The Windows build needs `mingw-w64-gcc` and `rustup target add x86_64-pc-windows
 
 To change them, edit `assets/controls.ron`. Scenes without a `Character` start out flying, and there you hold the right mouse button to look.
 
+## Playing together
+
+```sh
+cargo run -- --host                       # play, and let others join
+cargo run -p server                       # only a server, without a window
+cargo run -- --connect 192.168.1.20       # join either of them
+```
+
+- Up to 8 people can play. Servers use UDP port 27600. To let people join over the internet, forward that port in your router.
+- Everyone needs the same version of the game and the same models.
+- Anyone who can reach the port can join, because there are no passwords yet.
+- The first visit to a server remembers its fingerprint. If it changes later, the connection is refused.
+- `--lag 100 --loss 2` pretends to have a bad connection, to try out how that feels.
+
 ## Making a scene
 
 1. Export from Blender as glTF 2.0 (`.glb`) with **Punctual Lights** and **Cameras** turned on. Sun and point lights are supported.
@@ -47,7 +61,7 @@ Some useful components. `assets/demo.scene.ron` has examples of all of them:
 |---|---|
 | `"Collider": (shape: Box((1.0, 1.0, 1.0)))` | Makes an entity solid. Other shapes: `Sphere(0.5)`, `Capsule((radius: 0.5, height: 2.0))`, `Hull` and `Mesh` |
 | `"RigidBody": ()` | Lets it fall and be pushed. Needs a `Collider` |
-| `"Character": ()` | Someone to walk around as. The first one is the player |
+| `"Character": ()` | A place where players start, and what they are like |
 | `"SoundSource": (file: "sounds/hum.ogg")` | A sound that comes from the entity |
 | `"Music": (file: "sounds/music.ogg")` | Background music |
 
@@ -62,8 +76,10 @@ Some useful components. `assets/demo.scene.ron` has examples of all of them:
 | `crates/scene` | Built-in components, parents and scene files |
 | `crates/physics` | Solid things and characters |
 | `crates/audio` | Sounds and music |
+| `crates/net` | Multiplayer |
 | `crates/render` | The renderer |
 | `crates/runtime` | Window, main loop, controls and debug overlay |
 | `player` | The program that runs a scene, with or without a window |
+| `server` | The rules of the game, and the dedicated server |
 | `assets` | The demo scene, its sounds and the controls |
 | `tools` | Scripts that make the demo's models and sounds |

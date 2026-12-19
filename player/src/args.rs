@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail, ensure};
+use narcoleptic_net::DEFAULT_PORT;
 
 pub const USAGE: &str = "\
 Usage: player [SCENE] [options]
@@ -10,6 +11,14 @@ SCENE is a .scene.ron file, or a .glb or .gltf model (default: assets/demo.scene
   --camera X,Y,Z,YAW,PITCH   where to start, with angles in degrees
   --fullscreen               start in full screen (F11 switches)
   --frames N                 close after showing N frames
+
+Playing together:
+
+  --connect ADDRESS[:PORT]   join a server. Uses the models next to SCENE
+  --host                     let others join, up to 8 players in all
+  --port N                   which port --host uses (default: 27600)
+  --lag MS                   pretend that the round trip takes MS longer
+  --loss PERCENT             pretend that this many packets get lost
 
 These work without a window. Only --screenshot and --benchmark need a GPU:
 
@@ -34,6 +43,11 @@ pub struct Args {
     pub cook: bool,
     pub benchmark: bool,
     pub size: (u32, u32),
+    pub connect: Option<String>,
+    pub host: bool,
+    pub port: u16,
+    pub lag: f32,
+    pub loss: f32,
 }
 
 impl Args {
@@ -50,6 +64,11 @@ impl Args {
             cook: false,
             benchmark: false,
             size: (1280, 720),
+            connect: None,
+            host: false,
+            port: DEFAULT_PORT,
+            lag: 0.0,
+            loss: 0.0,
         };
         while let Some(arg) = args.next() {
             let mut value = || args.next().with_context(|| format!("{arg} needs a value"));
@@ -61,6 +80,11 @@ impl Args {
                 "--fullscreen" => parsed.fullscreen = true,
                 "--cook" => parsed.cook = true,
                 "--benchmark" => parsed.benchmark = true,
+                "--connect" => parsed.connect = Some(value()?),
+                "--host" => parsed.host = true,
+                "--port" => parsed.port = value()?.parse().context("--port")?,
+                "--lag" => parsed.lag = value()?.parse().context("--lag")?,
+                "--loss" => parsed.loss = value()?.parse().context("--loss")?,
                 "--size" => {
                     let size = value()?;
                     let (width, height) = size.split_once('x').context("--size needs WxH")?;
@@ -92,6 +116,18 @@ impl Args {
         ensure!(
             parsed.needs_window() || parsed.frames.is_none(),
             "--frames needs a window, which the other options turn off"
+        );
+        ensure!(
+            parsed.needs_window() || (parsed.connect.is_none() && !parsed.host),
+            "playing together needs a window, which the other options turn off"
+        );
+        ensure!(
+            parsed.connect.is_none() || !parsed.host,
+            "--connect and --host can't be used together"
+        );
+        ensure!(
+            (0.0..=10_000.0).contains(&parsed.lag) && (0.0..=90.0).contains(&parsed.loss),
+            "--lag goes up to 10000 and --loss up to 90"
         );
         Ok(parsed)
     }
@@ -130,6 +166,10 @@ mod tests {
             "--size 5x0",
             "a b",
             "--frames 5 --ticks 5",
+            "--host --ticks 5",
+            "--host --connect a",
+            "--loss 200",
+            "--lag -1",
         ] {
             assert!(parse(wrong).is_err(), "{wrong}");
         }

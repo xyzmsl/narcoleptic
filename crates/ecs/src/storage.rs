@@ -8,6 +8,8 @@ pub struct Storage<T> {
     positions: Vec<u32>,
     pub entities: Vec<Entity>,
     values: Vec<T>,
+    changed: Vec<u64>,
+    pub now: u64,
 }
 
 impl<T> Default for Storage<T> {
@@ -16,6 +18,8 @@ impl<T> Default for Storage<T> {
             positions: Vec::new(),
             entities: Vec::new(),
             values: Vec::new(),
+            changed: Vec::new(),
+            now: 0,
         }
     }
 }
@@ -31,8 +35,18 @@ impl<T> Storage<T> {
     }
 
     pub fn get_mut(&mut self, entity: Entity) -> Option<&mut T> {
-        self.position(entity)
-            .map(|position| &mut self.values[position])
+        let position = self.position(entity)?;
+        self.changed[position] = self.now;
+        Some(&mut self.values[position])
+    }
+
+    pub fn changed_since(&self, time: u64) -> Vec<Entity> {
+        self.entities
+            .iter()
+            .zip(&self.changed)
+            .filter(|(_, changed)| **changed >= time)
+            .map(|(entity, _)| *entity)
+            .collect()
     }
 
     pub fn insert(&mut self, entity: Entity, value: T) -> Option<T> {
@@ -46,6 +60,7 @@ impl<T> Storage<T> {
         self.positions[index] = self.entities.len() as u32;
         self.entities.push(entity);
         self.values.push(value);
+        self.changed.push(self.now);
         None
     }
 
@@ -53,6 +68,7 @@ impl<T> Storage<T> {
         let position = self.position(entity)?;
         self.positions[entity.index as usize] = EMPTY;
         self.entities.swap_remove(position);
+        self.changed.swap_remove(position);
         if let Some(moved) = self.entities.get(position) {
             self.positions[moved.index as usize] = position as u32;
         }

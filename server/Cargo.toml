@@ -1,0 +1,20 @@
+[package]
+name = "server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+narcoleptic-assets.workspace = true
+narcoleptic-core.workspace = true
+narcoleptic-ecs.workspace = true
+narcoleptic-net.workspace = true
+narcoleptic-physics.workspace = true
+narcoleptic-scene.workspace = true
+anyhow.workspace = true
+ctrlc.workspace = true
+env_logger.workspace = true
+glam.workspace = true
+log.workspace = true
+serde.workspace = true

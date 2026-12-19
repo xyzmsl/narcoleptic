@@ -3,8 +3,8 @@ use std::{num::NonZeroU64, ops::Range};
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Mat4, Vec3, Vec4};
 use narcoleptic_assets::{Alpha, Assets, Vertex};
-use narcoleptic_ecs::World;
-use narcoleptic_scene::{Environment, GlobalTransform, MeshRenderer, PointLight, Sun};
+use narcoleptic_ecs::{Without, World};
+use narcoleptic_scene::{Environment, GlobalTransform, Hidden, MeshRenderer, PointLight, Sun};
 
 use crate::{
     Camera, Gpu,
@@ -379,40 +379,42 @@ impl Renderer {
 
     fn collect(&mut self, gpu: &Gpu, assets: &Assets, world: &World, frame: &Frame) -> Visible {
         let mut visible = Visible::default();
-        world.each::<(&MeshRenderer, &GlobalTransform)>(|_, (renderer, transform)| {
-            let found = self.models.find(
-                gpu,
-                &self.material_layout,
-                assets,
-                &renderer.file,
-                &renderer.mesh,
-            );
-            let Some((model, parts)) = found else { return };
-            let transform = transform.at(frame.alpha);
-            let axes = transform.matrix3;
-            let scale = axes
-                .x_axis
-                .length()
-                .max(axes.y_axis.length())
-                .max(axes.z_axis.length());
-            let instance = visible.instances.len() as u32;
-            visible.instances.push(InstanceData::new(&transform));
-            for part in parts {
-                let local = self.models.get(model).parts[part].bounds;
-                visible.objects.push(Object {
-                    kind: Kind {
-                        model,
-                        part,
-                        mirrored: axes.determinant() < 0.0,
-                    },
-                    bounds: Sphere {
-                        center: transform.transform_point3(local.center),
-                        radius: local.radius * scale,
-                    },
-                    instance,
-                });
-            }
-        });
+        world.each::<(&MeshRenderer, &GlobalTransform, Without<Hidden>)>(
+            |_, (renderer, transform, ())| {
+                let found = self.models.find(
+                    gpu,
+                    &self.material_layout,
+                    assets,
+                    &renderer.file,
+                    &renderer.mesh,
+                );
+                let Some((model, parts)) = found else { return };
+                let transform = transform.at(frame.alpha);
+                let axes = transform.matrix3;
+                let scale = axes
+                    .x_axis
+                    .length()
+                    .max(axes.y_axis.length())
+                    .max(axes.z_axis.length());
+                let instance = visible.instances.len() as u32;
+                visible.instances.push(InstanceData::new(&transform));
+                for part in parts {
+                    let local = self.models.get(model).parts[part].bounds;
+                    visible.objects.push(Object {
+                        kind: Kind {
+                            model,
+                            part,
+                            mirrored: axes.determinant() < 0.0,
+                        },
+                        bounds: Sphere {
+                            center: transform.transform_point3(local.center),
+                            radius: local.radius * scale,
+                        },
+                        instance,
+                    });
+                }
+            },
+        );
         visible.objects.sort_by_key(|object| object.kind);
         world.each::<(&Sun, &GlobalTransform)>(|_, (sun, transform)| {
             let direction = transform.at(frame.alpha).transform_vector3(Vec3::NEG_Z);

@@ -10,6 +10,10 @@ pub struct ComponentInfo {
     insert: fn(&mut World, Entity, Value) -> Result<(), ReflectError>,
     patch: fn(&World, Entity, Value) -> Result<bool, ReflectError>,
     remove: fn(&mut World, Entity) -> bool,
+    has: fn(&World, Entity) -> bool,
+    changed: fn(&World, u64) -> Vec<Entity>,
+    count: fn(&World) -> usize,
+    replicated: bool,
 }
 
 impl ComponentInfo {
@@ -33,6 +37,26 @@ impl ComponentInfo {
     pub fn remove(&self, world: &mut World, entity: Entity) -> bool {
         (self.remove)(world, entity)
     }
+
+    pub fn has(&self, world: &World, entity: Entity) -> bool {
+        (self.has)(world, entity)
+    }
+
+    pub fn changed_since(&self, world: &World, time: u64) -> Vec<Entity> {
+        (self.changed)(world, time)
+    }
+
+    pub fn count(&self, world: &World) -> usize {
+        (self.count)(world)
+    }
+
+    pub fn is_replicated(&self) -> bool {
+        self.replicated
+    }
+
+    pub fn server_only(&mut self) {
+        self.replicated = false;
+    }
 }
 
 #[derive(Clone, Default)]
@@ -41,7 +65,7 @@ pub struct Registry {
 }
 
 impl Registry {
-    pub fn register<T: Component + Reflect>(&mut self) {
+    pub fn register<T: Component + Reflect>(&mut self) -> &mut ComponentInfo {
         let path = type_name::<T>();
         let name = path.rsplit("::").next().unwrap_or(path);
         let info = ComponentInfo {
@@ -57,12 +81,27 @@ impl Registry {
                 None => Ok(false),
             },
             remove: |world, entity| world.remove::<T>(entity).is_some(),
+            has: |world, entity| world.has::<T>(entity),
+            changed: |world, time| {
+                world
+                    .read::<T>()
+                    .map_or(Vec::new(), |storage| storage.changed_since(time))
+            },
+            count: |world| {
+                world
+                    .read::<T>()
+                    .map_or(0, |storage| storage.entities.len())
+            },
+            replicated: true,
         };
         let previous = self.components.insert(name, info);
         assert!(
             previous.is_none_or(|previous| std::ptr::eq(previous.shape, info.shape)),
             "two components are called {name}"
         );
+        self.components
+            .get_mut(name)
+            .expect("the component was just added")
     }
 
     pub fn get(&self, name: &str) -> Option<&ComponentInfo> {

@@ -15,9 +15,7 @@ use kira::{
 };
 use narcoleptic_assets::Assets;
 use narcoleptic_ecs::{Entity, World};
-use narcoleptic_scene::GlobalTransform;
-
-use crate::{Music, SoundSource};
+use narcoleptic_scene::{GlobalTransform, Music, SoundSource};
 
 const FULL_VOLUME_DISTANCE: f32 = 1.0;
 const MAX_PLACES: usize = 128;

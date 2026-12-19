@@ -52,6 +52,11 @@ pub struct CharacterInput {
 
 impl Component for CharacterInput {}
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Paused;
+
+impl Component for Paused {}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Component)]
 pub struct CharacterMotion {
     pub velocity: Vec3,

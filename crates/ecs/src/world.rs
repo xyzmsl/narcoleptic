@@ -14,11 +14,21 @@ use crate::{
 pub struct World {
     entities: Entities,
     storages: HashMap<TypeId, Box<dyn AnyStorage>>,
+    time: u64,
 }
 
 impl World {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn change_time(&self) -> u64 {
+        self.time
+    }
+
+    pub fn advance_change_time(&mut self) -> u64 {
+        self.time += 1;
+        self.time
     }
 
     pub fn spawn(&mut self, components: impl Bundle) -> Entity {
@@ -62,7 +72,9 @@ impl World {
             .entry(TypeId::of::<T>())
             .or_insert_with(|| Box::new(RefCell::new(Storage::<T>::default())))
             .as_mut();
-        downcast_mut::<T>(storage).insert(entity, component)
+        let storage = downcast_mut::<T>(storage);
+        storage.now = self.time;
+        storage.insert(entity, component)
     }
 
     pub fn remove<T: Component>(&mut self, entity: Entity) -> Option<T> {
@@ -102,9 +114,11 @@ impl World {
     }
 
     pub(crate) fn write<T: Component>(&self) -> Option<RefMut<'_, Storage<T>>> {
-        Some(self.cell::<T>()?.try_borrow_mut().unwrap_or_else(|_| {
+        let mut storage = self.cell::<T>()?.try_borrow_mut().unwrap_or_else(|_| {
             panic!("{} is changed while it is in use", type_name::<T>());
-        }))
+        });
+        storage.now = self.time;
+        Some(storage)
     }
 
     fn cell<T: Component>(&self) -> Option<&RefCell<Storage<T>>> {

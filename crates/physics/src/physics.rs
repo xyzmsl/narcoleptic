@@ -11,13 +11,14 @@ use rapier3d::{
     math::Pose,
     prelude::{
         ActiveEvents, ColliderBuilder, ColliderHandle, ColliderSet, CollisionEvent, ContactPair,
-        EventHandler, PhysicsWorld, RigidBodyBuilder, RigidBodyHandle, RigidBodySet, SharedShape,
+        EventHandler, InteractionGroups, LockedAxes, PhysicsWorld, RigidBodyBuilder,
+        RigidBodyHandle, RigidBodySet, SharedShape,
     },
 };
 
 use crate::{
-    BodyKind, Character, CharacterInput, CharacterMotion, Collider, ColliderShape, RigidBody,
-    Velocity,
+    BodyKind, Character, CharacterInput, CharacterMotion, Collider, ColliderShape, Paused,
+    RigidBody, Velocity,
     character::Walker,
     math::{from_rapier, pose, pose_to_affine, rotation, split, to_rapier},
 };
@@ -31,6 +32,7 @@ pub struct Impact {
 
 #[derive(Default)]
 pub struct Physics {
+    follows: bool,
     world: PhysicsWorld,
     bodies: BTreeMap<Entity, Body>,
     colliders: BTreeMap<Entity, Attached>,
@@ -63,6 +65,38 @@ struct MeshKey {
 }
 
 impl Physics {
+    pub fn follower() -> Self {
+        Self {
+            follows: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn follow(&mut self, world: &mut World, assets: &Assets) {
+        assert!(self.follows, "only a follower can follow");
+        self.remove_old(world);
+        self.update_bodies(world);
+        self.update_colliders(world, assets);
+        self.update_walkers(world);
+        self.world.step();
+    }
+
+    pub fn walk(
+        &mut self,
+        character: Entity,
+        feet: &mut Vec3,
+        motion: &mut CharacterMotion,
+        input: &CharacterInput,
+        dt: f32,
+    ) {
+        let Some(walker) = self.walkers.get(&character) else {
+            return;
+        };
+        let middle = *feet + Vec3::Y * Walker::middle(&walker.settings);
+        self.world.bodies[walker.body].set_position(pose(middle, glam::Quat::IDENTITY), true);
+        *feet += walker.step(&mut self.world, input, motion, dt);
+    }
+
     pub fn step(&mut self, world: &mut World, assets: &Assets, dt: f32) -> Vec<Impact> {
         self.remove_old(world);
         self.update_bodies(world);
@@ -127,7 +161,7 @@ impl Physics {
         );
         for (entity, settings, transform, velocity) in found {
             let speed = velocity.unwrap_or_default();
-            if velocity.is_none() {
+            if velocity.is_none() && !self.follows {
                 world.insert(entity, speed);
             }
             if let Some(body) = self.bodies.get_mut(&entity) {
@@ -135,14 +169,14 @@ impl Physics {
                 if kinematic || transform != body.transform {
                     let (pose, _) = split(&world_transform(world, entity));
                     let rigid = &mut self.world.bodies[body.handle];
-                    if kinematic && pose != *rigid.position() {
+                    if kinematic && !self.follows && pose != *rigid.position() {
                         rigid.set_next_kinematic_position(pose);
-                    } else if !kinematic {
+                    } else if !kinematic || (self.follows && pose != *rigid.position()) {
                         rigid.set_position(pose, true);
                     }
                     body.transform = transform;
                 }
-                if speed != body.velocity && !kinematic {
+                if speed != body.velocity && !kinematic && !self.follows {
                     let rigid = &mut self.world.bodies[body.handle];
                     rigid.set_linvel(to_rapier(speed.linear), true);
                     rigid.set_angvel(to_rapier(speed.angular), true);
@@ -157,10 +191,23 @@ impl Physics {
                     .angvel(to_rapier(speed.angular)),
                 BodyKind::Kinematic => RigidBodyBuilder::kinematic_position_based(),
             };
+            let builder = if self.follows {
+                builder
+                    .linvel(to_rapier(Vec3::ZERO))
+                    .angvel(to_rapier(Vec3::ZERO))
+                    .locked_axes(LockedAxes::all())
+            } else {
+                builder
+            };
+            let gravity_scale = if self.follows {
+                0.0
+            } else {
+                settings.gravity_scale
+            };
             let handle = self.world.insert_body(
                 builder
                     .pose(pose)
-                    .gravity_scale(settings.gravity_scale)
+                    .gravity_scale(gravity_scale)
                     .linear_damping(settings.linear_damping)
                     .angular_damping(settings.angular_damping)
                     .ccd_enabled(settings.fast),
@@ -223,6 +270,11 @@ impl Physics {
                 .density(settings.density)
                 .active_events(ActiveEvents::COLLISION_EVENTS)
                 .user_data(entity.to_bits().into());
+            let builder = if self.follows {
+                builder.collision_groups(InteractionGroups::none())
+            } else {
+                builder
+            };
             let parent = owner.map(|owner| self.bodies[&owner].handle);
             let attached = Attached {
                 handle: self.world.insert_collider(builder, parent),
@@ -313,6 +365,9 @@ impl Physics {
 
     fn move_walkers(&mut self, world: &World, dt: f32) {
         for (&entity, walker) in &self.walkers {
+            if world.has::<Paused>(entity) {
+                continue;
+            }
             let input = world.get::<CharacterInput>(entity).map(|input| *input);
             let Some(mut motion) = world.get_mut::<CharacterMotion>(entity) else {
                 continue;

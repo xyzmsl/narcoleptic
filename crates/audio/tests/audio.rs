@@ -3,9 +3,9 @@ use std::{fs, path::PathBuf};
 use glam::{Quat, Vec3};
 use kira::backend::{Backend, Renderer};
 use narcoleptic_assets::Assets;
-use narcoleptic_audio::{Audio, Bus, Music, SoundSource};
+use narcoleptic_audio::{Audio, Bus};
 use narcoleptic_ecs::{Entity, World};
-use narcoleptic_scene::{Transform, update_transforms};
+use narcoleptic_scene::{Music, SoundSource, Transform, update_transforms};
 
 const RATE: u32 = 48_000;
 

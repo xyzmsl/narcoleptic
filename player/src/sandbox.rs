@@ -1,42 +1,35 @@
-use std::rc::Rc;
+use std::{collections::HashMap, rc::Rc, time::Instant};
 
 use glam::{EulerRot, Quat, Vec2, Vec3};
 use narcoleptic_assets::Assets;
 use narcoleptic_audio::{Audio, Bus};
-use narcoleptic_ecs::{Component, Entity, World};
-use narcoleptic_physics::{Character, CharacterInput, CharacterMotion, Impact, Physics};
-use narcoleptic_render::{Camera, Frame};
+use narcoleptic_ecs::{Entity, World};
+use narcoleptic_net::{Client, PlayerInput, Status};
+use narcoleptic_physics::{Character, CharacterMotion};
+use narcoleptic_render::Frame;
 use narcoleptic_runtime::{Controls, FlyCamera, Game, Input, STEEPEST_PITCH, egui};
-use narcoleptic_scene::{GlobalTransform, Transform};
+use narcoleptic_scene::{GlobalTransform, Hidden, Transform, update_transforms};
+use server::{GameEvent, GameServer};
+
+use crate::view::starting_camera;
 
 const EYES_BELOW_TOP: f32 = 0.12;
 const EARLY_JUMP: f32 = 0.12;
 const STRIDE: f32 = 1.9;
-const LOWEST: f32 = -20.0;
-const QUIETEST_IMPACT: f32 = 0.6;
-
-#[derive(Debug, Clone, PartialEq, Component)]
-pub struct Spin {
-    pub axis: Vec3,
-    pub degrees_per_second: f32,
-}
-
-impl Default for Spin {
-    fn default() -> Self {
-        Self {
-            axis: Vec3::Y,
-            degrees_per_second: 45.0,
-        }
-    }
-}
 
 pub struct Sandbox {
     assets: Rc<Assets>,
-    physics: Physics,
+    server: Option<GameServer>,
+    client: Client,
+    clock: Instant,
+    arrived: bool,
+    lost: bool,
     controls: Controls,
     audio: Option<Audio>,
     sounds: Vec<Sound>,
     player: Option<Player>,
+    walkers: HashMap<Entity, Walker>,
+    always_fly: bool,
     flying: bool,
     fly_camera: FlyCamera,
     start: FlyCamera,
@@ -54,44 +47,51 @@ struct Sound {
 
 struct Player {
     entity: Entity,
-    start: Vec3,
     yaw: f32,
     pitch: f32,
     walk: Vec2,
     run: bool,
     jump: f32,
     step: [f32; 2],
+}
+
+struct Walker {
+    place: Vec3,
+    motion: CharacterMotion,
     walked: f32,
 }
 
 impl Sandbox {
-    pub fn new(world: &World, assets: Rc<Assets>, controls: Controls, camera: FlyCamera) -> Self {
-        let mut player = None;
-        world.each::<(&Character, &Transform)>(|entity, (_, transform)| {
-            let (yaw, _, _) = transform.rotation.to_euler(EulerRot::YXZ);
-            player.get_or_insert(Player {
-                entity,
-                start: transform.translation,
-                yaw,
-                pitch: 0.0,
-                walk: Vec2::ZERO,
-                run: false,
-                jump: 0.0,
-                step: [0.0; 2],
-                walked: 0.0,
-            });
-        });
+    pub fn new(
+        assets: Rc<Assets>,
+        client: Client,
+        server: Option<GameServer>,
+        controls: Controls,
+        camera: Option<[f32; 5]>,
+    ) -> Self {
+        let mut fly_camera = FlyCamera::new(Vec3::Y * 2.0, Vec3::NEG_Z, 0.9);
+        if let Some([x, y, z, yaw, pitch]) = camera {
+            fly_camera.position = Vec3::new(x, y, z);
+            fly_camera.yaw = yaw.to_radians();
+            fly_camera.pitch = pitch.to_radians();
+        }
         Self {
             assets,
-            physics: Physics::default(),
+            server,
+            client,
+            clock: Instant::now(),
+            arrived: false,
+            lost: false,
             controls,
             audio: None,
             sounds: Vec::new(),
-            flying: player.is_none(),
-            player,
-            settings: Frame::new(camera.camera()),
-            start: camera.clone(),
-            fly_camera: camera,
+            player: None,
+            walkers: HashMap::new(),
+            always_fly: camera.is_some(),
+            flying: camera.is_some(),
+            settings: Frame::new(fly_camera.camera()),
+            start: fly_camera.clone(),
+            fly_camera,
             exposure_stops: 0.0,
             effects_volume: 1.0,
             music_volume: 0.6,
@@ -108,15 +108,100 @@ impl Sandbox {
         }
     }
 
-    pub fn fly(&mut self) {
-        self.flying = true;
-    }
-
     pub fn turn(&mut self, yaw: f32) {
         match &mut self.player {
             Some(player) if !self.flying => player.yaw += yaw,
             _ => self.fly_camera.yaw += yaw,
         }
+    }
+
+    pub fn enter(&mut self, world: &mut World) {
+        self.advance(world, 0.0, false);
+        update_transforms(world);
+    }
+
+    fn advance(&mut self, world: &mut World, dt: f32, simulate: bool) {
+        let now = self.clock.elapsed();
+        let input = self.input(dt);
+        self.client.send(now, input);
+        if let Some(server) = &mut self.server {
+            if simulate {
+                server.tick(now);
+            } else {
+                server.exchange(now);
+            }
+        }
+        self.client.receive(world, &self.assets, dt);
+        match self.client.status() {
+            Status::Connected if !self.arrived => self.arrive(world),
+            Status::Closed(reason) if !self.lost => {
+                self.lost = true;
+                log::error!("not connected: {reason}");
+            }
+            _ => {}
+        }
+        self.find_player(world);
+        while let Some(GameEvent::Impact { position, speed }) = self.client.next_event() {
+            let volume = (speed / 8.0).min(1.0);
+            self.play("sounds/impact.wav", position, volume);
+        }
+        self.follow_walkers(world);
+    }
+
+    fn arrive(&mut self, world: &mut World) {
+        self.arrived = true;
+        if !self.always_fly {
+            update_transforms(world);
+            self.fly_camera = starting_camera(world, &self.assets);
+            self.settings.camera = self.fly_camera.camera();
+        }
+        self.start = self.fly_camera.clone();
+    }
+
+    fn find_player(&mut self, world: &mut World) {
+        let found = self.client.player().filter(|&e| world.has::<Transform>(e));
+        if found != self.player.as_ref().map(|player| player.entity) {
+            self.player = found.map(|entity| {
+                let place = world.get::<Transform>(entity);
+                let turn = place.map_or(Quat::IDENTITY, |place| place.rotation);
+                Player {
+                    entity,
+                    yaw: turn.to_euler(EulerRot::YXZ).0,
+                    pitch: 0.0,
+                    walk: Vec2::ZERO,
+                    run: false,
+                    jump: 0.0,
+                    step: [0.0; 2],
+                }
+            });
+        }
+        let Some(player) = &self.player else { return };
+        if let Some(mut place) = world.get_mut::<Transform>(player.entity) {
+            place.rotation = Quat::from_rotation_y(player.yaw);
+        }
+        if !self.flying {
+            world.insert(player.entity, Hidden);
+        } else {
+            world.remove::<Hidden>(player.entity);
+        }
+    }
+
+    fn input(&mut self, dt: f32) -> PlayerInput {
+        let Some(player) = &mut self.player else {
+            return PlayerInput::default();
+        };
+        let mut input = PlayerInput {
+            yaw: player.yaw,
+            ..Default::default()
+        };
+        if !self.flying {
+            let turn = Quat::from_rotation_y(player.yaw);
+            input.direction = turn * Vec3::new(player.walk.x, 0.0, -player.walk.y);
+            input.run = player.run;
+            input.jump = player.jump > 0.0;
+        }
+        player.jump -= dt;
+        input
     }
 
     fn view(&self, world: &World, alpha: f32) -> FlyCamera {
@@ -147,96 +232,86 @@ impl Sandbox {
         }
     }
 
-    fn impact_sounds(&mut self, world: &World, impacts: &[Impact]) {
-        for impact in impacts {
-            let walked = impact
-                .entities
-                .iter()
-                .any(|&entity| world.has::<Character>(entity));
-            if !walked && impact.speed > QUIETEST_IMPACT {
-                let volume = (impact.speed / 8.0).min(1.0);
-                self.play("sounds/impact.wav", impact.position, volume);
+    fn follow_walkers(&mut self, world: &World) {
+        let mut found = Vec::new();
+        world.each::<(&Character, &Transform, &CharacterMotion)>(
+            |entity, (character, place, motion)| {
+                let speed = motion.velocity.with_y(0.0).length();
+                let runs = speed > (character.walk_speed + character.run_speed) * 0.5;
+                found.push((entity, place.translation, *motion, runs));
+            },
+        );
+        self.walkers
+            .retain(|entity, _| found.iter().any(|(found, ..)| found == entity));
+        for (entity, place, motion, runs) in found {
+            let now = Walker {
+                place,
+                motion,
+                walked: 0.0,
+            };
+            let Some(old) = self.walkers.insert(entity, now) else {
+                continue;
+            };
+            let player = self
+                .player
+                .as_mut()
+                .filter(|player| player.entity == entity);
+            let mut walked = 0.0;
+            let mut sound = None;
+            let mut climbed = 0.0;
+            if old.motion.grounded && motion.grounded {
+                climbed = place.y - old.place.y;
+                walked = old.walked + (place - old.place).with_y(0.0).length();
+                if walked > STRIDE {
+                    walked = 0.0;
+                    sound = Some(("sounds/step.wav", if runs { 0.5 } else { 0.3 }));
+                }
+            } else if old.motion.grounded && motion.velocity.y > 0.5 {
+                sound = Some(("sounds/jump.wav", 0.4));
+            } else if motion.grounded {
+                let speed = -old.motion.velocity.y;
+                sound = Some(("sounds/land.wav", (speed / 10.0).clamp(0.1, 1.0)));
+            }
+            if let Some(player) = player {
+                player.step = [player.step[1], player.step[1] * 0.8 - climbed];
+                if old.motion.grounded && motion.velocity.y > 0.5 {
+                    player.jump = 0.0;
+                }
+            }
+            if let Some(walker) = self.walkers.get_mut(&entity) {
+                walker.walked = walked;
+            }
+            if let Some((file, volume)) = sound {
+                self.play(file, place, volume);
             }
         }
     }
 
-    fn control_player(&mut self, world: &mut World, dt: f32) {
-        let Some(player) = &mut self.player else {
-            return;
-        };
-        let mut input = CharacterInput::default();
-        if !self.flying {
-            let turn = Quat::from_rotation_y(player.yaw);
-            input.direction = turn * Vec3::new(player.walk.x, 0.0, -player.walk.y);
-            input.run = player.run;
-            input.jump = player.jump > 0.0;
-            if let Some(mut transform) = world.get_mut::<Transform>(player.entity) {
-                transform.rotation = turn;
+    fn connection_ui(&self, ui: &mut egui::Ui) {
+        match self.client.status() {
+            Status::Connecting => {
+                ui.label("Connecting…");
             }
-        }
-        player.jump -= dt;
-        if world.contains(player.entity) {
-            world.insert(player.entity, input);
+            Status::Closed(reason) => {
+                ui.colored_label(egui::Color32::LIGHT_RED, format!("Not connected: {reason}"));
+            }
+            Status::Connected => {
+                let stats = self.client.stats();
+                ui.label(format!(
+                    "Ping {:.0} ms, others {:.0} ms behind, {:.1} KB/s",
+                    stats.ping.as_secs_f32() * 1000.0,
+                    stats.shown_delay.as_secs_f32() * 1000.0,
+                    stats.bytes_per_second / 1000.0,
+                ));
+                ui.label(format!("Players: {}", self.walkers.len()));
+            }
         }
     }
-
-    fn follow_player(&mut self, world: &World, before: Option<(Vec3, CharacterMotion)>) {
-        let (Some(player), Some((from, old))) = (&mut self.player, before) else {
-            return;
-        };
-        let Some((to, new)) = place_and_motion(world, player.entity) else {
-            return;
-        };
-        player.step[0] = player.step[1];
-        player.step[1] *= 0.8;
-        let mut sound = None;
-        if old.grounded && new.grounded {
-            player.step[1] -= to.y - from.y;
-            player.walked += (to - from).with_y(0.0).length();
-            if player.walked > STRIDE {
-                player.walked = 0.0;
-                sound = Some(("sounds/step.wav", if player.run { 0.5 } else { 0.3 }));
-            }
-        } else if old.grounded && new.velocity.y > 0.5 {
-            player.jump = 0.0;
-            sound = Some(("sounds/jump.wav", 0.4));
-        } else if new.grounded {
-            player.walked = 0.0;
-            let speed = -old.velocity.y;
-            sound = Some(("sounds/land.wav", (speed / 10.0).clamp(0.1, 1.0)));
-        }
-        if to.y < LOWEST {
-            if let Some(mut transform) = world.get_mut::<Transform>(player.entity) {
-                transform.translation = player.start;
-            }
-            if let Some(mut motion) = world.get_mut::<CharacterMotion>(player.entity) {
-                *motion = CharacterMotion::default();
-            }
-        }
-        if let Some((file, volume)) = sound {
-            self.play(file, to, volume);
-        }
-    }
-}
-
-fn place_and_motion(world: &World, entity: Entity) -> Option<(Vec3, CharacterMotion)> {
-    let place = world.get::<Transform>(entity)?.translation;
-    Some((place, *world.get::<CharacterMotion>(entity)?))
 }
 
 impl Game for Sandbox {
     fn tick(&mut self, world: &mut World, dt: f32) {
-        world.each::<(&mut Transform, &Spin)>(|_, (transform, spin)| {
-            let angle = spin.degrees_per_second.to_radians() * dt;
-            let turn = Quat::from_axis_angle(spin.axis.normalize_or(Vec3::Y), angle);
-            transform.rotation = (turn * transform.rotation).normalize();
-        });
-        self.control_player(world, dt);
-        let player = self.player.as_ref();
-        let before = player.and_then(|player| place_and_motion(world, player.entity));
-        let impacts = self.physics.step(world, &self.assets, dt);
-        self.impact_sounds(world, &impacts);
-        self.follow_player(world, before);
+        self.advance(world, dt, true);
     }
 
     fn update(&mut self, world: &World, dt: f32, input: &Input) {
@@ -277,9 +352,8 @@ impl Game for Sandbox {
     }
 
     fn frame(&self, world: &World, alpha: f32) -> Frame {
-        let camera: Camera = self.view(world, alpha).camera();
         Frame {
-            camera,
+            camera: self.view(world, alpha).camera(),
             exposure: self.settings.exposure * self.exposure_stops.exp2(),
             ..self.settings
         }
@@ -289,7 +363,16 @@ impl Game for Sandbox {
         self.player.is_some()
     }
 
+    fn time_scale(&self) -> f32 {
+        if self.server.is_some() {
+            1.0
+        } else {
+            self.client.time_scale()
+        }
+    }
+
     fn debug_ui(&mut self, world: &mut World, ui: &mut egui::Ui) {
+        self.connection_ui(ui);
         let view = self.view(world, 1.0);
         ui.label(format!(
             "Camera {:.1},{:.1},{:.1},{:.0},{:.0}",
@@ -299,10 +382,9 @@ impl Game for Sandbox {
             view.yaw.to_degrees(),
             view.pitch.to_degrees(),
         ));
-        let motion = self.player.as_ref().filter(|_| !self.flying);
-        let motion = motion.and_then(|player| place_and_motion(world, player.entity));
-        match motion {
-            Some((_, motion)) => ui.label(format!(
+        let walker = self.player.as_ref().filter(|_| !self.flying);
+        match walker.and_then(|player| self.walkers.get(&player.entity)) {
+            Some(Walker { motion, .. }) => ui.label(format!(
                 "Walking, {:.1} m/s{}",
                 motion.velocity.with_y(0.0).length(),
                 if motion.grounded { "" } else { ", in the air" },

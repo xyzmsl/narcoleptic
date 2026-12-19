@@ -31,10 +31,22 @@ We write our own move/rotate/scale gizmo, since `transform-gizmo-egui` is still 
 - **Models** (`crates/assets`): the first load converts a `.glb` into a cooked file in `.cooked`, next to the assets. Later loads use that until the source changes. Cooked files are safe to delete and aren't in Git.
 - **Ticks:** game logic only changes the world in `Game::tick`. The same scene and number of ticks always give the same result on the same build.
 - **Physics** (`crates/physics`): the components are what counts. Games can move things or change their speed at any time, and physics picks it up. Saved scenes contain places and speeds, but not how things touch, so stacks may settle slightly differently after loading.
-- **Characters:** a `CharacterInput` says what to do in the next tick. The player, a script or the network can write it, which is what multiplayer will build on.
+- **Characters:** a `CharacterInput` says what to do in the next tick. The player, a script or the network can write it.
 - **Input** (`crates/runtime`): games ask about actions such as `jump`. `controls.ron` next to the scene connects them to keys, mouse buttons and gamepads.
 - **Audio** (`crates/audio`): follows the world, and exists only when there is a window. Nothing in a tick depends on it.
+- **Game rules** (`server`): the `server` package is both a library and the dedicated server. The player program always runs as a client. In single player, the server runs inside it and both take their ticks together, so nothing is delayed.
 - **Frame pacing:** on Wayland the desktop tells us when to draw, so we don't also wait for the display. Doing both gave 18 fps on a 180 Hz screen with an NVIDIA card.
+
+## Multiplayer
+
+All of this is in `crates/net`.
+
+- **Transport:** a `Connection` carries reliable messages and packets that may get lost. There is one for inside the program, one for QUIC, and one that wraps another and adds delay and loss.
+- **Replication:** every registered component is copied to all clients, unless it is registered with `.server_only()`. Each tick the server compares what changed, field by field, and sends each client whatever it hasn't confirmed yet. A lost packet needs no special treatment, because the next one contains the newest values.
+- **Two worlds on the client:** one is an exact copy of the newest state, and is used for prediction. The other is what you see. It runs a few ticks behind, so that movement stays smooth when packets are late or lost. That delay adapts to the connection, and is zero in single player.
+- **Prediction:** your own character moves immediately. Every answer from the server restarts from its state and repeats the inputs it hasn't seen yet. In the open, the result is exactly the same as on the server. When pushing crates it differs by a few centimetres, which is faded out.
+- **Clocks:** each tick uses exactly one input. Clients run up to 5% faster or slower to keep one input waiting on the server. If an input is late, the character waits for up to 15 ticks.
+- **Security:** connections are encrypted. A server creates its own certificate, and clients remember it on the first visit and refuse a different one later. The server checks everything clients send. There are no accounts or passwords yet.
 
 ## Performance
 
@@ -47,7 +59,7 @@ The phases and their checklists are in [roadmap.md](roadmap.md). Multiplayer com
 ## Testing
 
 - **Each phase:** simulation tests without a window, scene round-trip tests, and network tests with simulated lag and loss.
-- **Windows:** Wine catches build and basic runtime problems, but not driver bugs. We need a real Windows PC by phase 4.
+- **Windows:** Wine catches build and basic runtime problems, but not driver bugs. It also lacks some network options, so there we fall back to a plain socket. We still need a test on a real Windows PC.
 
 ## Main risks
 

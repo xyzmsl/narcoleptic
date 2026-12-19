@@ -49,13 +49,13 @@ Sizes are relative: S, M, L. A phase is finished when its "Done when" line is tr
 
 **Done when:** two clients play smoothly with 100 ms latency and 2% packet loss.
 
-- [ ] Dedicated server
-- [ ] In-process transport, so single-player uses the same code
-- [ ] Network transport with `quinn`
-- [ ] Component replication
-- [ ] Client prediction for the player's own character
-- [ ] Interpolation for everything else
-- [ ] Automated tests with simulated lag and packet loss
+- [x] Dedicated server
+- [x] In-process transport, so single-player uses the same code
+- [x] Network transport with `quinn`
+- [x] Component replication
+- [x] Client prediction for the player's own character
+- [x] Interpolation for everything else
+- [x] Automated tests with simulated lag and packet loss
 - [ ] First test on a real Windows PC
 
 ## Phase 5: Luau scripting (M)
@@ -96,7 +96,11 @@ Found while building, not yet assigned to a phase.
 - [x] Draw many copies of the same mesh at once
 - [ ] Keep still objects in shadow maps while others move. One moving object currently redraws every map it is in
 - [ ] Save what physics remembers, so that a saved scene continues exactly
-- [ ] Third-person camera, and characters that can be seen
+- [x] Characters that can be seen
+- [ ] Third-person camera
+- [ ] Faster replication. Inside one program, 10,000 moving objects take about 17 ms per tick, which is too slow for 60 ticks per second. Over a network, about 400 moving objects fit in one tick
+- [ ] Names, passwords or invitations for servers. Anyone who can reach the port can join
+- [ ] Send missing models to players who join
 - [ ] Load models in the background, so that new ones don't cause a pause
 - [ ] Compressed textures in cooked files, to use less GPU memory
 - [ ] Reflections and indirect light from the scene itself, so that rooms don't get sky light through their roof

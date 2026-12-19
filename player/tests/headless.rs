@@ -13,7 +13,7 @@ impl Demo {
         let folder =
             std::env::temp_dir().join(format!("narcoleptic-{name}-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
-        for file in ["demo.glb", "demo.scene.ron"] {
+        for file in ["demo.glb", "player.glb", "demo.scene.ron"] {
             fs::copy(Path::new(ASSETS).join(file), folder.join(file)).unwrap();
         }
         Self(folder)

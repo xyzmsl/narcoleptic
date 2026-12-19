@@ -27,6 +27,10 @@ pub trait Game {
         false
     }
 
+    fn time_scale(&self) -> f32 {
+        1.0
+    }
+
     fn debug_ui(&mut self, _world: &mut World, _ui: &mut egui::Ui) {}
 }
 

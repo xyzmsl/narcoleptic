@@ -189,7 +189,8 @@ impl<G: Game> App<G> {
 
     fn run_due_ticks(&mut self) {
         let now = Instant::now();
-        let steps = self.clock.advance(now - self.last_update);
+        let elapsed = (now - self.last_update).mul_f32(self.game.time_scale());
+        let steps = self.clock.advance(elapsed);
         self.last_update = now;
         run_ticks(&mut self.game, &mut self.world, steps);
         self.totals.ticks += u64::from(steps);

@@ -336,6 +336,7 @@
         },
         55: {
             "Character": (),
+            "MeshRenderer": (file: "player.glb", mesh: "Player"),
             "Name": "Player",
             "Transform": (translation: (3.0, 0.0, 7.5), rotation: (0.0, 0.1305, 0.0, 0.9914)),
         },

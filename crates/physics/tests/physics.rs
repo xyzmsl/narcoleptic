@@ -373,3 +373,80 @@ fn moving_platforms_carry_and_push_characters() {
     let end = Vec3::new(6.0, 3.0, -1.5);
     assert!(sim.at(rider).distance(end) < 0.1, "{}", sim.at(rider));
 }
+
+#[test]
+fn a_follower_predicts_walking_exactly() {
+    let mut sim = Sim::new();
+    for step in 1..=4 {
+        let height = step as f32 * 0.25;
+        let at = Vec3::new(3.0 + step as f32 * 0.5, height * 0.5, 0.0);
+        sim.solid(at, Vec3::new(0.5, height, 4.0));
+    }
+    sim.solid(Vec3::new(9.0, 2.0, 0.0), Vec3::new(1.0, 4.0, 8.0));
+    let low = sim.solid(Vec3::new(-2.0, 0.1, 0.0), Vec3::new(0.5, 0.2, 0.5));
+    sim.world.insert(low, RigidBody::default());
+    sim.world.get_mut::<Collider>(low).unwrap().density = 1e6;
+    let crates = [sim.crate_at(Vec3::new(0.0, 0.5, 4.0)), low];
+    let walker = sim.character(Vec3::ZERO);
+    sim.run(1.0);
+
+    let mut follower = Physics::follower();
+    let mut copies: std::collections::HashMap<Entity, Entity> = Default::default();
+    let mut copy = World::new();
+    let inputs = |tick: u32| {
+        let angle = if tick < 200 { 0.1 } else { 3.0 };
+        CharacterInput {
+            direction: Quat::from_rotation_y(angle) * Vec3::X,
+            run: tick % 90 > 60,
+            jump: tick % 70 == 5,
+        }
+    };
+    for start in (0..500).step_by(12) {
+        for entity in sim.world.entities().collect::<Vec<_>>() {
+            let to = *copies.entry(entity).or_insert_with(|| copy.spawn(()));
+            copy.insert(to, *sim.world.get::<Transform>(entity).unwrap());
+            if let Some(collider) = sim.world.get::<Collider>(entity) {
+                copy.insert(to, collider.clone());
+            }
+            if let Some(body) = sim.world.get::<RigidBody>(entity) {
+                copy.insert(to, body.clone());
+            }
+            if let Some(character) = sim.world.get::<Character>(entity) {
+                copy.insert(to, character.clone());
+            }
+        }
+        follower.follow(&mut copy, &sim.assets);
+        let mut feet = sim.at(walker);
+        let mut motion = *sim.world.get::<CharacterMotion>(walker).unwrap();
+        for tick in start..start + 12 {
+            follower.walk(copies[&walker], &mut feet, &mut motion, &inputs(tick), DT);
+            sim.world.insert(walker, inputs(tick));
+            sim.run(DT);
+        }
+        assert_eq!(feet, sim.at(walker), "after {start}");
+        assert_eq!(motion, *sim.world.get::<CharacterMotion>(walker).unwrap());
+        for entity in crates {
+            let seen = copy.get::<Transform>(copies[&entity]).unwrap().translation;
+            assert!(seen.distance(sim.at(entity)) < 0.01, "only moves when told");
+        }
+    }
+    assert!(sim.at(walker).distance(Vec3::ZERO) > 2.0);
+}
+
+#[test]
+fn paused_characters_wait() {
+    let mut sim = Sim::new();
+    let walker = sim.character(Vec3::Y * 3.0);
+    sim.run(0.2);
+    let (place, motion) = (
+        sim.at(walker),
+        *sim.world.get::<CharacterMotion>(walker).unwrap(),
+    );
+    sim.world.insert(walker, Paused);
+    sim.run(0.5);
+    assert_eq!(sim.at(walker), place);
+    assert_eq!(*sim.world.get::<CharacterMotion>(walker).unwrap(), motion);
+    sim.world.remove::<Paused>(walker);
+    sim.run(1.0);
+    near(sim.at(walker).y, 0.0, 0.05);
+}
