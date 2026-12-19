@@ -1,0 +1,18 @@
+(
+    mouse_sensitivity: 0.0022,
+    stick_speed: 3.0,
+    dead_zone: 0.15,
+    invert_y: false,
+
+    buttons: {
+        "jump": [Key(Space), Pad(South)],
+        "run": [Key(ShiftLeft), Pad(LeftThumb)],
+        "fly": [Key(KeyF), Pad(North)],
+        "up": [Key(KeyE), Pad(RightTrigger)],
+        "down": [Key(KeyQ), Pad(LeftTrigger)],
+    },
+    sticks: {
+        "move": [Keys(up: KeyW, left: KeyA, down: KeyS, right: KeyD), LeftStick],
+        "look": [RightStick],
+    },
+)

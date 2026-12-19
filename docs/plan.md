@@ -1,0 +1,56 @@
+# Narcoleptic: plan
+
+**Goal for v1:** a small 3D multiplayer game, built in our own editor, scripted in Luau, and running on Linux and Windows.
+
+## Design decisions to lock in early
+
+1. **Server-authoritative from the start.** Single-player is just a client talking to a server in the same process, so multiplayer never has to be retrofitted.
+2. **Register each component once.** One Rust derive feeds scene files, the editor inspector, Luau bindings and network replication.
+3. **Separate simulation from rendering.** The simulation runs at a fixed 60 Hz and can run without a window, which gives us the dedicated server and automated tests.
+
+## Stack
+
+| Area | Choice |
+|---|---|
+| **We write** | Renderer, ECS, reflection, scenes, asset pipeline, replication, editor |
+| Graphics | `wgpu` **30**, not 31, because the current `egui-wgpu` requires 30. It uses Vulkan on both systems, and other APIs only if Vulkan is missing |
+| Window and input | `winit`, `gilrs` |
+| Physics | `rapier3d` |
+| Scripting | `mlua` with Luau |
+| Network transport | `quinn` (encrypted QUIC), plus an in-process version |
+| Audio | `kira` |
+| Editor UI | `egui`, `egui_dock` |
+| Files | `gltf` for models, `ron` for scenes, `postcard` for network and cooked data |
+
+We write our own move/rotate/scale gizmo, since `transform-gizmo-egui` is still on an older `egui`.
+
+## How the parts fit together
+
+- **World** (`crates/ecs`): entities made of components. `#[derive(Component)]` describes a component's fields, and registering it makes it available by name. Scene files already use this, and the inspector, Luau and replication will too.
+- **Scene files** (`.scene.ron`): readable text, meant to be edited by hand and compared in Git. Missing fields get their default, and mistakes are reported with their line. Anything that shouldn't be saved implements `Component` by hand.
+- **Models** (`crates/assets`): the first load converts a `.glb` into a cooked file in `.cooked`, next to the assets. Later loads use that until the source changes. Cooked files are safe to delete and aren't in Git.
+- **Ticks:** game logic only changes the world in `Game::tick`. The same scene and number of ticks always give the same result on the same build.
+- **Physics** (`crates/physics`): the components are what counts. Games can move things or change their speed at any time, and physics picks it up. Saved scenes contain places and speeds, but not how things touch, so stacks may settle slightly differently after loading.
+- **Characters:** a `CharacterInput` says what to do in the next tick. The player, a script or the network can write it, which is what multiplayer will build on.
+- **Input** (`crates/runtime`): games ask about actions such as `jump`. `controls.ron` next to the scene connects them to keys, mouse buttons and gamepads.
+- **Audio** (`crates/audio`): follows the world, and exists only when there is a window. Nothing in a tick depends on it.
+- **Frame pacing:** on Wayland the desktop tells us when to draw, so we don't also wait for the display. Doing both gave 18 fps on a 180 Hz screen with an NVIDIA card.
+
+## Performance
+
+`cargo run -- --benchmark --size 1920x1080` measures the CPU and GPU time of a scene without a window. The debug overlay (F1) shows the same while playing. At the end of phase 3, the demo needs about 1 ms of each per frame on an RTX 2060, in the development build.
+
+## Order of work
+
+The phases and their checklists are in [roadmap.md](roadmap.md). Multiplayer comes before scripting and the editor because it is the riskiest part and affects both.
+
+## Testing
+
+- **Each phase:** simulation tests without a window, scene round-trip tests, and network tests with simulated lag and loss.
+- **Windows:** Wine catches build and basic runtime problems, but not driver bugs. We need a real Windows PC by phase 4.
+
+## Main risks
+
+- **Editor scope:** it can grow forever, so v1 gets only the features listed in phase 6.
+- **Physics prediction:** we predict only the player's own character. Other objects follow the server, which avoids needing identical physics on every machine.
+- **Library upgrades:** `wgpu` and `egui` change often, so we pin versions and upgrade only between phases.

@@ -1,0 +1,106 @@
+# Narcoleptic: roadmap to v1
+
+Everything planned for v1 is listed here, and this file is expected to change as we learn. The design and the reasons behind it are in [plan.md](plan.md).
+
+Sizes are relative: S, M, L. A phase is finished when its "Done when" line is true.
+
+## Phase 0: Foundation (S)
+
+**Done when:** a lit, spinning cube runs on Linux and under Wine.
+
+- [x] Cargo workspace
+- [x] Window, resizing and presentation
+- [x] Main loop with a fixed 60 Hz simulation and smooth rendering in between
+- [x] Lit cube
+- [x] Screenshots and simulation without a window, for automated tests
+- [x] Windows cross-build, running under Wine
+
+## Phase 1: Rendering (M)
+
+**Done when:** you can fly through a Blender scene.
+
+- [x] Load glTF meshes, materials, textures and node transforms
+- [x] PBR materials, including normal maps, cutouts and glass
+- [x] Sun and point lights
+- [x] Shadows from the sun and from the four brightest point lights
+- [x] Fly camera
+- [x] Debug overlay with `egui`
+
+## Phase 2: World and scenes (M)
+
+**Done when:** a scene reloads identically and runs without a window.
+
+- [x] Our own ECS
+- [x] Reflection: one derive registers a component for every system that needs it
+- [x] Scene save and load
+- [x] Asset pipeline that cooks source files into fast-loading ones
+- [x] Headless mode running a real scene
+
+## Phase 3: Gameplay basics (M)
+
+**Done when:** you can walk, jump and push objects.
+
+- [x] Physics with `rapier3d`
+- [x] Character controller
+- [x] Input mapping for keyboard, mouse and gamepad
+- [x] Sound effects, music and 3D audio
+
+## Phase 4: Multiplayer (L)
+
+**Done when:** two clients play smoothly with 100 ms latency and 2% packet loss.
+
+- [ ] Dedicated server
+- [ ] In-process transport, so single-player uses the same code
+- [ ] Network transport with `quinn`
+- [ ] Component replication
+- [ ] Client prediction for the player's own character
+- [ ] Interpolation for everything else
+- [ ] Automated tests with simulated lag and packet loss
+- [ ] First test on a real Windows PC
+
+## Phase 5: Luau scripting (M)
+
+**Done when:** a door and a pickup work in multiplayer with no game-specific Rust.
+
+- [ ] Sandboxed Luau with time and memory limits
+- [ ] Component access from scripts
+- [ ] Separate client and server scripts
+- [ ] Hot reload
+
+## Phase 6: Editor (L)
+
+**Done when:** you can build and test a level without editing files.
+
+- [ ] Viewport
+- [ ] Scene tree
+- [ ] Inspector
+- [ ] Move, rotate and scale gizmos
+- [ ] Undo and redo
+- [ ] Scene save and load from the editor
+- [ ] Play button
+
+## Phase 7: The game (L)
+
+**Done when:** a friend can download it and join your server.
+
+- [ ] Skeletal animation
+- [ ] Game UI
+- [ ] Linux and Windows packages
+- [ ] The game itself
+
+## Unscheduled
+
+Found while building, not yet assigned to a phase.
+
+- [ ] Spot lights (currently skipped with a warning)
+- [x] Draw many copies of the same mesh at once
+- [ ] Keep still objects in shadow maps while others move. One moving object currently redraws every map it is in
+- [ ] Save what physics remembers, so that a saved scene continues exactly
+- [ ] Third-person camera, and characters that can be seen
+- [ ] Load models in the background, so that new ones don't cause a pause
+- [ ] Compressed textures in cooked files, to use less GPU memory
+- [ ] Reflections and indirect light from the scene itself, so that rooms don't get sky light through their roof
+
+## Not in v1
+
+Global illumination, terrain streaming, visual scripting, macOS, mobile and consoles.

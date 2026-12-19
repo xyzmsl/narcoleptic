@@ -1,0 +1,17 @@
+[package]
+name = "narcoleptic-assets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+gltf.workspace = true
+log.workspace = true
+postcard.workspace = true
+serde.workspace = true
+crc32fast.workspace = true
+urlencoding.workspace = true

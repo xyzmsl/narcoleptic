@@ -1,0 +1,375 @@
+use glam::{Quat, Vec3};
+use narcoleptic_assets::{Assets, Mesh, MeshPart, Model, Vertex};
+use narcoleptic_ecs::{Entity, World};
+use narcoleptic_physics::*;
+use narcoleptic_scene::{MeshRenderer, Parent, Transform, despawn_tree};
+
+const DT: f32 = 1.0 / 60.0;
+
+struct Sim {
+    world: World,
+    physics: Physics,
+    assets: Assets,
+    impacts: Vec<Impact>,
+}
+
+impl Sim {
+    fn new() -> Self {
+        let mut sim = Self {
+            world: World::new(),
+            physics: Physics::default(),
+            assets: Assets::new(""),
+            impacts: Vec::new(),
+        };
+        sim.solid(Vec3::new(0.0, -0.5, 0.0), Vec3::new(100.0, 1.0, 100.0));
+        sim
+    }
+
+    fn solid(&mut self, at: Vec3, size: Vec3) -> Entity {
+        self.world
+            .spawn((Transform::from_translation(at), a_box(size)))
+    }
+
+    fn crate_at(&mut self, at: Vec3) -> Entity {
+        let entity = self.solid(at, Vec3::ONE);
+        self.world.insert(entity, RigidBody::default());
+        entity
+    }
+
+    fn character(&mut self, at: Vec3) -> Entity {
+        let place = Transform::from_translation(at);
+        self.world
+            .spawn((place, Character::default(), CharacterInput::default()))
+    }
+
+    fn run(&mut self, seconds: f32) {
+        for _ in 0..(seconds / DT).round() as u32 {
+            let impacts = self.physics.step(&mut self.world, &self.assets, DT);
+            self.impacts.extend(impacts);
+        }
+    }
+
+    fn walk(&self, entity: Entity, direction: Vec3) {
+        let mut input = self.world.get_mut::<CharacterInput>(entity).unwrap();
+        input.direction = direction;
+    }
+
+    fn at(&self, entity: Entity) -> Vec3 {
+        self.world.get::<Transform>(entity).unwrap().translation
+    }
+}
+
+fn a_box(size: Vec3) -> Collider {
+    Collider {
+        shape: ColliderShape::Box(size),
+        ..Default::default()
+    }
+}
+
+#[track_caller]
+fn near(a: f32, b: f32, tolerance: f32) {
+    assert!((a - b).abs() < tolerance, "{a} should be {b}");
+}
+
+#[test]
+fn things_fall_and_come_to_rest() {
+    let mut sim = Sim::new();
+    let falling = sim.crate_at(Vec3::Y * 5.5);
+    sim.run(0.5);
+    near(sim.at(falling).y, 5.5 - 0.5 * 9.81 * 0.25, 0.1);
+    sim.run(3.0);
+    near(sim.at(falling).y, 0.5, 0.02);
+    let velocity = *sim.world.get::<Velocity>(falling).unwrap();
+    assert!(velocity.linear.length() < 0.01);
+
+    let hardest = sim
+        .impacts
+        .iter()
+        .max_by(|a, b| a.speed.total_cmp(&b.speed));
+    let hardest = hardest.unwrap();
+    near(hardest.speed, 9.9, 0.3);
+    assert!(hardest.entities.contains(&falling));
+    near(hardest.position.y, 0.5, 0.3);
+}
+
+#[test]
+fn changes_by_the_game_are_picked_up() {
+    let mut sim = Sim::new();
+    let body = sim.crate_at(Vec3::Y * 0.5);
+    sim.run(2.0);
+
+    sim.world.get_mut::<Transform>(body).unwrap().translation = Vec3::new(20.0, 3.0, 0.0);
+    sim.run(2.0);
+    assert!(sim.at(body).distance(Vec3::new(20.0, 0.5, 0.0)) < 0.1);
+    sim.world.get_mut::<Velocity>(body).unwrap().linear = Vec3::Y * 10.0;
+    sim.run(0.5);
+    assert!(sim.at(body).y > 3.0);
+
+    sim.run(3.0);
+    sim.world.get_mut::<RigidBody>(body).unwrap().gravity_scale = 0.0;
+    let floor = sim.world.entities().next().unwrap();
+    sim.world.despawn(floor);
+    sim.run(1.0);
+    near(sim.at(body).y, 0.5, 0.05);
+    sim.world.get_mut::<RigidBody>(body).unwrap().gravity_scale = 1.0;
+    sim.run(1.0);
+    assert!(sim.at(body).y < -3.0);
+    let stays = sim.at(body);
+    sim.world.remove::<RigidBody>(body);
+    sim.run(0.5);
+    assert_eq!(sim.at(body), stays);
+    despawn_tree(&mut sim.world, body);
+    sim.run(0.1);
+}
+
+#[test]
+fn scale_and_parents_are_respected() {
+    let mut sim = Sim::new();
+    let group = sim.world.spawn((Transform {
+        translation: Vec3::new(5.0, 0.0, 0.0),
+        rotation: Quat::from_rotation_y(1.0),
+        ..Default::default()
+    },));
+    let large = sim.crate_at(Vec3::new(0.0, 4.0, 0.0));
+    sim.world.get_mut::<Transform>(large).unwrap().scale = Vec3::splat(3.0);
+    sim.world.insert(large, Parent(group));
+    let table = sim.world.spawn((
+        Transform::from_translation(Vec3::new(-9.0, 3.0, 0.0)),
+        RigidBody::default(),
+    ));
+    for x in [-2.0, 2.0] {
+        let leg = sim.solid(Vec3::new(x, -1.0, 0.0), Vec3::ONE);
+        sim.world.insert(leg, Parent(table));
+    }
+    sim.run(4.0);
+    assert!(
+        sim.at(large).distance(Vec3::Y * 1.5) < 0.05,
+        "{}",
+        sim.at(large)
+    );
+    near(sim.at(table).y, 1.5, 0.05);
+    let up = sim.world.get::<Transform>(table).unwrap().rotation * Vec3::Y;
+    assert!(up.y > 0.999);
+}
+
+#[test]
+fn meshes_can_be_solid() {
+    let corner = |x: f32, z: f32| Vertex {
+        position: Vec3::new(x, 0.0, z),
+        normal: Vec3::Y,
+        uv: glam::Vec2::ZERO,
+    };
+    let mut part = MeshPart::default();
+    for (x0, x1) in [(-10.0, -2.0), (2.0, 10.0)] {
+        let first = part.vertices.len() as u32;
+        let corners = [
+            corner(x0, -10.0),
+            corner(x0, 10.0),
+            corner(x1, 10.0),
+            corner(x1, -10.0),
+        ];
+        part.vertices.extend(corners);
+        part.indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
+    }
+    let mesh = Mesh {
+        name: "Holes".into(),
+        parts: vec![part],
+    };
+    let model = Model {
+        meshes: vec![mesh],
+        ..Default::default()
+    };
+    let mut sim = Sim::new();
+    sim.assets.add_model("m", model);
+    let renderer = MeshRenderer {
+        file: "m".into(),
+        mesh: "Holes".into(),
+    };
+    let collider = Collider {
+        shape: ColliderShape::Mesh,
+        ..Default::default()
+    };
+    let place = Transform::from_translation(Vec3::Y * 5.0);
+    sim.world.spawn((place, renderer, collider));
+    let caught = sim.crate_at(Vec3::new(5.0, 7.0, 0.0));
+    let through = sim.crate_at(Vec3::new(0.0, 7.0, 0.0));
+    sim.run(3.0);
+    near(sim.at(caught).y, 5.5, 0.05);
+    near(sim.at(through).y, 0.5, 0.05);
+}
+
+#[test]
+fn characters_walk_run_and_stop_at_walls() {
+    let mut sim = Sim::new();
+    let someone = sim.character(Vec3::Y * 0.5);
+    sim.run(1.0);
+    near(sim.at(someone).y, 0.0, 0.03);
+    assert!(sim.world.get::<CharacterMotion>(someone).unwrap().grounded);
+
+    sim.walk(someone, Vec3::X);
+    sim.run(2.0);
+    near(sim.at(someone).x, 7.85, 0.05);
+    for _ in 0..600 {
+        let before = sim.at(someone);
+        sim.run(DT);
+        near(sim.at(someone).x - before.x, 4.0 * DT, 0.005);
+        near(sim.at(someone).y, 0.0, 0.01);
+    }
+    sim.world
+        .get_mut::<Transform>(someone)
+        .unwrap()
+        .translation
+        .x = 8.0;
+    sim.world.get_mut::<CharacterInput>(someone).unwrap().run = true;
+    sim.run(1.0);
+    near(sim.at(someone).x, 15.0, 0.6);
+
+    sim.solid(Vec3::new(20.5, 2.0, 0.0), Vec3::new(1.0, 4.0, 60.0));
+    sim.walk(someone, Vec3::new(1.0, 0.0, 1.0).normalize());
+    sim.run(3.0);
+    near(sim.at(someone).x, 20.0 - 0.35, 0.06);
+    assert!(sim.at(someone).z > 8.0);
+    near(sim.at(someone).y, 0.0, 0.05);
+
+    sim.walk(someone, Vec3::ZERO);
+    sim.run(0.5);
+    let rest = sim.at(someone);
+    sim.run(0.5);
+    assert!(sim.at(someone).distance(rest) < 1e-3);
+}
+
+#[test]
+fn jumps_reach_the_chosen_height_once() {
+    let mut sim = Sim::new();
+    let someone = sim.character(Vec3::ZERO);
+    sim.run(0.2);
+    let start = sim.at(someone).y;
+    sim.world.get_mut::<CharacterInput>(someone).unwrap().jump = true;
+    let mut highest = 0.0_f32;
+    for tick in 0..50 {
+        sim.run(DT);
+        highest = highest.max(sim.at(someone).y - start);
+        if tick == 5 {
+            assert!(!sim.world.get::<CharacterMotion>(someone).unwrap().grounded);
+        }
+        if tick == 30 {
+            sim.world.get_mut::<CharacterInput>(someone).unwrap().jump = false;
+        }
+    }
+    near(highest, 1.1, 0.03);
+    sim.run(0.5);
+    near(sim.at(someone).y, start, 0.02);
+
+    sim.solid(Vec3::Y * 2.6, Vec3::new(4.0, 1.0, 4.0));
+    sim.world.get_mut::<CharacterInput>(someone).unwrap().jump = true;
+    sim.run(0.15);
+    sim.world.get_mut::<CharacterInput>(someone).unwrap().jump = false;
+    sim.run(0.35);
+    near(sim.at(someone).y, start, 0.02);
+}
+
+#[test]
+fn stairs_and_gentle_slopes_can_be_climbed() {
+    let mut sim = Sim::new();
+    for step in 0..5 {
+        let top = 0.25 * (step + 1) as f32;
+        let place = Vec3::new(3.0 + step as f32 * 0.5, top * 0.5, 0.0);
+        sim.solid(place, Vec3::new(0.5, top, 4.0));
+    }
+    sim.solid(Vec3::new(8.0, 0.625, 0.0), Vec3::new(5.5, 1.25, 4.0));
+    sim.solid(Vec3::new(3.0, 0.3, 10.0), Vec3::new(1.0, 0.6, 4.0));
+    for (z, degrees) in [(20.0, 30.0_f32), (30.0, 60.0)] {
+        let ramp = sim.solid(Vec3::new(8.0, 0.0, z), Vec3::new(16.0, 0.1, 4.0));
+        sim.world.get_mut::<Transform>(ramp).unwrap().rotation =
+            Quat::from_rotation_z(degrees.to_radians());
+    }
+    let walkers = [0.0, 10.0, 20.0, 30.0].map(|z| {
+        let x = if z < 15.0 { 0.0 } else { 6.0 };
+        sim.character(Vec3::new(x, 0.1, z))
+    });
+    for walker in walkers {
+        sim.walk(walker, Vec3::X);
+    }
+    sim.run(2.0);
+    let [stairs, ledge, gentle, steep] = walkers.map(|walker| sim.at(walker));
+    near(stairs.y, 1.25, 0.05);
+    assert!(stairs.x > 6.0, "{stairs}");
+    assert!(ledge.x < 2.5 && ledge.y < 0.05, "{ledge}");
+    assert!(gentle.y > 1.5, "{gentle}");
+    assert!(steep.y < 0.7, "{steep}");
+}
+
+#[test]
+fn characters_push_crates_but_not_walls() {
+    let mut sim = Sim::new();
+    let someone = sim.character(Vec3::ZERO);
+    let light = sim.crate_at(Vec3::new(2.0, 0.5, 0.0));
+    sim.run(0.5);
+    sim.walk(someone, Vec3::X);
+    sim.run(2.0);
+    let pushed = sim.at(light);
+    assert!(pushed.x > 3.5, "{pushed}");
+    assert!(pushed.y < 0.7, "{pushed}");
+    assert!(sim.at(someone).x < pushed.x - 0.5);
+    let speed = sim.world.get::<Velocity>(light).unwrap().linear.length();
+    assert!(speed < 6.0, "pushed, not launched: {speed}");
+
+    let top = sim.character(Vec3::new(pushed.x, 1.5, 10.0));
+    sim.crate_at(Vec3::new(pushed.x, 0.5, 10.0));
+    sim.run(2.0);
+    near(sim.at(top).y, 1.0, 0.06);
+}
+
+#[test]
+fn the_same_world_always_gives_the_same_result() {
+    let simulate = || {
+        let mut sim = Sim::new();
+        let someone = sim.character(Vec3::new(-3.0, 0.0, 0.0));
+        let crates: Vec<_> = (0..12)
+            .map(|i| sim.crate_at(Vec3::new((i % 3) as f32 * 1.05, 0.5 + (i / 3) as f32, 0.1)))
+            .collect();
+        sim.walk(someone, Vec3::X);
+        sim.run(4.0);
+        crates.iter().map(|&c| sim.at(c)).collect::<Vec<_>>()
+    };
+    let first = simulate();
+    assert!(first.iter().any(|at| at.x > 4.0), "they were pushed");
+    assert_eq!(first, simulate());
+}
+
+#[test]
+fn moving_platforms_carry_and_push_characters() {
+    let mut sim = Sim::new();
+    let platform = sim.solid(Vec3::new(0.0, 0.5, 0.0), Vec3::new(4.0, 1.0, 4.0));
+    let kinematic = RigidBody {
+        kind: BodyKind::Kinematic,
+        ..Default::default()
+    };
+    sim.world.insert(platform, kinematic);
+    let rider = sim.character(Vec3::Y);
+    let bystander = sim.character(Vec3::new(4.0, 0.0, 0.0));
+    for _ in 0..180 {
+        sim.world
+            .get_mut::<Transform>(platform)
+            .unwrap()
+            .translation
+            .x += 2.0 * DT;
+        sim.run(DT);
+    }
+    near(sim.at(rider).x, 6.0, 0.1);
+    near(sim.at(rider).y, 1.0, 0.05);
+    assert!(sim.at(bystander).x > 8.0, "{}", sim.at(bystander));
+
+    sim.walk(rider, Vec3::ZERO);
+    sim.world.get_mut::<Transform>(rider).unwrap().translation = Vec3::new(7.5, 1.0, 0.0);
+    sim.run(0.1);
+    for i in 1..=120 {
+        let mut place = sim.world.get_mut::<Transform>(platform).unwrap();
+        place.translation.y += 1.0 * DT;
+        place.rotation = Quat::from_rotation_y(i as f32 / 120.0 * std::f32::consts::FRAC_PI_2);
+        drop(place);
+        sim.run(DT);
+    }
+    let end = Vec3::new(6.0, 3.0, -1.5);
+    assert!(sim.at(rider).distance(end) < 0.1, "{}", sim.at(rider));
+}
