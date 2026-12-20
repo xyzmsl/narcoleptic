@@ -8,7 +8,7 @@ mod registry;
 mod storage;
 mod world;
 
-pub use codec::{ShapedSeed, ShapedValue};
+pub use codec::{ShapedChanges, ShapedSeed, ShapedValue};
 pub use entity::Entity;
 pub use narcoleptic_macros::{Component, Reflect};
 pub use query::{Query, Without};

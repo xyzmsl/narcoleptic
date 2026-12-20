@@ -54,6 +54,8 @@ impl Offscreen {
         frame: &Frame,
     ) -> Result<DrawStats> {
         let view = self.texture.create_view(&Default::default());
+        let size = (self.texture.width(), self.texture.height());
+        let frame = &self.renderer.fit(gpu, frame, size);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         let stats = self
             .renderer

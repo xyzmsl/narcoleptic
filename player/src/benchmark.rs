@@ -6,7 +6,7 @@ use narcoleptic_ecs::World;
 use narcoleptic_render::{Gpu, GpuTimes, Offscreen};
 use narcoleptic_runtime::{Game, run_ticks};
 
-use crate::sandbox::Sandbox;
+use player::Sandbox;
 
 const WARM_UP: u32 = 200;
 const FRAMES: u32 = 400;

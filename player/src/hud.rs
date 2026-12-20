@@ -1,10 +1,6 @@
-use narcoleptic_runtime::egui::{
-    Align2, Color32, Context, FontId, Id, LayerId, Order, Pos2, Stroke, pos2, vec2,
-};
+use narcoleptic_runtime::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, pos2, vec2};
 
-pub fn draw(context: &Context, aims: bool, prompt: Option<&str>, lines: &[String]) {
-    let painter = context.layer_painter(LayerId::new(Order::Background, Id::unique("hud")));
-    let screen = context.content_rect();
+pub fn draw(painter: &Painter, screen: Rect, aims: bool, prompt: Option<&str>, lines: &[String]) {
     let text = |at: Pos2, align: Align2, size: f32, text: &str| {
         let font = FontId::proportional(size);
         let place = painter.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE);

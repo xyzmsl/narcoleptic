@@ -1,8 +1,17 @@
 @group(0) @binding(0) var hdr: texture_2d<f32>;
 
+struct VertexOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) place: vec2<f32>,
+}
+
 @vertex
-fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
-    return vec4(vec2(f32(index & 1u), f32(index >> 1u)) * 4.0 - 1.0, 0.0, 1.0);
+fn vs_main(@builtin(vertex_index) index: u32) -> VertexOut {
+    let corner = vec2(f32(index & 1u), f32(index >> 1u)) * 4.0 - 1.0;
+    var out: VertexOut;
+    out.position = vec4(corner, 0.0, 1.0);
+    out.place = corner * vec2(0.5, -0.5) + 0.5;
+    return out;
 }
 
 fn tonemap(hdr_color: vec3<f32>) -> vec3<f32> {
@@ -29,9 +38,10 @@ fn to_srgb(linear: vec3<f32>) -> vec3<f32> {
 }
 
 @fragment
-fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    let color = textureLoad(hdr, vec2<i32>(position.xy), 0).rgb;
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    let pixel = vec2<i32>(in.place * vec2<f32>(textureDimensions(hdr)));
+    let color = textureLoad(hdr, pixel, 0).rgb;
     let mapped = to_srgb(clamp(tonemap(max(color, vec3(0.0))), vec3(0.0), vec3(1.0)));
-    let noise = fract(52.9829189 * fract(dot(position.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
+    let noise = fract(52.9829189 * fract(dot(in.position.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
     return vec4(mapped + noise / 255.0, 1.0);
 }

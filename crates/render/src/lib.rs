@@ -12,6 +12,6 @@ mod window;
 pub use camera::Camera;
 pub use capture::{Offscreen, capture};
 pub use gpu::Gpu;
-pub use renderer::{DrawStats, Frame, Renderer};
+pub use renderer::{Area, DrawStats, Frame, Renderer};
 pub use timer::GpuTimes;
 pub use window::{Presented, UiPaint, WindowRenderer};

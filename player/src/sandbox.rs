@@ -312,6 +312,28 @@ impl Sandbox {
         }
     }
 
+    pub fn script_problem(&self) -> Option<&str> {
+        let server = self.server.as_ref().and_then(GameServer::script_problem);
+        server.or(self.scripts.problem())
+    }
+
+    pub fn draw_hud(&self, world: &World, painter: &egui::Painter, screen: egui::Rect) {
+        let walking = self.player.as_ref().filter(|_| !self.flying);
+        let target = walking.and_then(|player| world.get::<LooksAt>(player.entity).map(|at| at.0));
+        let prompt = target.and_then(|target| {
+            let text = world.get::<Usable>(target)?;
+            let key = self.controls.key_for("use")?;
+            Some(format!("{key}   {}", text.0))
+        });
+        hud::draw(
+            painter,
+            screen,
+            walking.is_some(),
+            prompt.as_deref(),
+            &self.scripts.screen(),
+        );
+    }
+
     fn connection_ui(&self, ui: &mut egui::Ui) {
         match self.client.status() {
             Status::Connecting => {
@@ -381,6 +403,7 @@ impl Game for Sandbox {
         Frame {
             camera: self.view(world, alpha).camera(),
             exposure: self.settings.exposure * self.exposure_stops.exp2(),
+            alpha,
             ..self.settings
         }
     }
@@ -397,26 +420,15 @@ impl Game for Sandbox {
         }
     }
 
-    fn screen_ui(&mut self, world: &World, context: &egui::Context) {
-        let walking = self.player.as_ref().filter(|_| !self.flying);
-        let target = walking.and_then(|player| world.get::<LooksAt>(player.entity).map(|at| at.0));
-        let prompt = target.and_then(|target| {
-            let text = world.get::<Usable>(target)?;
-            let key = self.controls.key_for("use")?;
-            Some(format!("{key}   {}", text.0))
-        });
-        hud::draw(
-            context,
-            walking.is_some(),
-            prompt.as_deref(),
-            &self.scripts.screen(),
-        );
+    fn screen_ui(&mut self, world: &mut World, ui: &mut egui::Ui) {
+        let context = ui.ctx();
+        let layer = egui::LayerId::new(egui::Order::Background, egui::Id::unique("hud"));
+        self.draw_hud(world, &context.layer_painter(layer), context.content_rect());
     }
 
     fn debug_ui(&mut self, world: &mut World, ui: &mut egui::Ui) {
         self.connection_ui(ui);
-        let server = self.server.as_ref().and_then(GameServer::script_problem);
-        if let Some(problem) = server.or(self.scripts.problem()) {
+        if let Some(problem) = self.script_problem() {
             ui.colored_label(egui::Color32::LIGHT_RED, problem);
         }
         let view = self.view(world, 1.0);

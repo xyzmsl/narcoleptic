@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use crate::{Model, cooked, gltf_model::load_gltf};
+use crate::{Model, cooked, gltf_model::load_gltf, shapes};
 
 const COOKED_FOLDER: &str = ".cooked";
 
@@ -23,10 +23,12 @@ impl Assets {
         if root.as_os_str().is_empty() {
             root.push(".");
         }
-        Self {
+        let assets = Self {
             root,
             models: RefCell::default(),
-        }
+        };
+        assets.add_model(shapes::FILE, shapes::model());
+        assets
     }
 
     pub fn add_model(&self, file: &str, model: Model) {
@@ -84,9 +86,9 @@ impl Assets {
         Ok(model)
     }
 
-    pub fn cook_all(&self) -> Result<usize> {
+    pub fn files(&self) -> Result<Vec<String>> {
         let mut folders = vec![self.root.clone()];
-        let mut count = 0;
+        let mut files = Vec::new();
         while let Some(folder) = folders.pop() {
             let entries = fs::read_dir(&folder).with_context(|| folder.display().to_string())?;
             for entry in entries {
@@ -94,20 +96,30 @@ impl Assets {
                 let hidden = path
                     .file_name()
                     .is_some_and(|name| name.to_string_lossy().starts_with('.'));
-                let extension = path.extension().and_then(|extension| extension.to_str());
                 if hidden {
                     continue;
                 } else if path.is_dir() {
                     folders.push(path);
-                } else if matches!(extension, Some("glb" | "gltf")) {
+                } else {
                     let parts: Vec<_> = path
                         .strip_prefix(&self.root)?
                         .iter()
                         .map(|part| part.to_string_lossy())
                         .collect();
-                    self.load_model(&parts.join("/"))?;
-                    count += 1;
+                    files.push(parts.join("/"));
                 }
+            }
+        }
+        files.sort();
+        Ok(files)
+    }
+
+    pub fn cook_all(&self) -> Result<usize> {
+        let mut count = 0;
+        for file in self.files()? {
+            if file.ends_with(".glb") || file.ends_with(".gltf") {
+                self.load_model(&file)?;
+                count += 1;
             }
         }
         Ok(count)

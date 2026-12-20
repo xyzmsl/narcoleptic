@@ -9,11 +9,11 @@ pub use controls::Controls;
 pub use egui;
 pub use fly_camera::{FlyCamera, STEEPEST_PITCH};
 pub use input::{Input, KeyCode, MouseButton, PadButton};
+pub use narcoleptic_render::{Area, Camera, Frame};
 pub use windowed::{WindowOptions, run};
 
 pub use narcoleptic_core::TICK_RATE;
 use narcoleptic_ecs::World;
-use narcoleptic_render::Frame;
 use narcoleptic_scene::update_transforms;
 
 pub trait Game {
@@ -31,7 +31,23 @@ pub trait Game {
         1.0
     }
 
-    fn screen_ui(&mut self, _world: &World, _context: &egui::Context) {}
+    fn screen_ui(&mut self, _world: &mut World, _ui: &mut egui::Ui) {}
+
+    fn pointer_in_view(&self) -> Option<bool> {
+        None
+    }
+
+    fn title(&self) -> Option<String> {
+        None
+    }
+
+    fn may_close(&mut self) -> bool {
+        true
+    }
+
+    fn wants_to_close(&self) -> bool {
+        false
+    }
 
     fn debug_ui(&mut self, _world: &mut World, _ui: &mut egui::Ui) {}
 }

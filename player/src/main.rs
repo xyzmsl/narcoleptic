@@ -1,11 +1,7 @@
 mod args;
 mod benchmark;
-mod hud;
-mod sandbox;
-mod view;
 
 use std::{
-    fs,
     fs::File,
     io::BufWriter,
     net::Ipv4Addr,
@@ -23,9 +19,9 @@ use narcoleptic_net::{
     Simulated, local_pair,
 };
 use narcoleptic_render::{Gpu, capture};
-use narcoleptic_runtime::{Controls, Game, WindowOptions, run};
+use narcoleptic_runtime::{Game, WindowOptions, run};
 use narcoleptic_script::{ScriptRunner, Side};
-use sandbox::Sandbox;
+use player::{Sandbox, load_controls};
 use server::{GameServer, data_folder, registry};
 
 const MOST_PLAYERS: usize = 8;
@@ -89,6 +85,7 @@ fn main() -> Result<()> {
             size: args.size,
             fullscreen: args.fullscreen,
             max_frames: args.frames,
+            overlay: true,
         };
         game.enable_sound();
         return run(game, world, assets, options);
@@ -153,17 +150,6 @@ fn make_client(connection: impl Connection + 'static, args: &Args, registry: &Re
     } else {
         Client::new(Simulated::new(connection, conditions), registry)
     }
-}
-
-fn load_controls(assets: &Assets) -> Result<Controls> {
-    let path = assets.path("controls.ron")?;
-    if !path.exists() {
-        return Controls::parse(include_str!("../../assets/controls.ron"));
-    }
-    fs::read_to_string(&path)
-        .map_err(Into::into)
-        .and_then(|text| Controls::parse(&text))
-        .with_context(|| format!("could not load {}", path.display()))
 }
 
 fn save_png(path: &Path, image: &Image) -> Result<()> {

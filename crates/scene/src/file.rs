@@ -1,11 +1,11 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt, fs,
     path::Path,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use narcoleptic_ecs::{ComponentInfo, Entity, Registry, ShapedSeed, ShapedValue, Value, World};
+use narcoleptic_ecs::{ComponentInfo, Entity, Registry, ShapedChanges, ShapedSeed, Value, World};
 use serde::{
     Deserializer, Serialize, Serializer,
     de::{DeserializeSeed, Error as _, MapAccess, Visitor},
@@ -15,27 +15,53 @@ use serde::{
 const VERSION: u32 = 1;
 const NO_ENTITY: u64 = 0;
 
-pub fn save_scene(world: &World, registry: &Registry) -> Result<String> {
+pub type SavedEntity = BTreeMap<&'static str, Value>;
+pub type SavedScene = BTreeMap<u64, SavedEntity>;
+
+pub fn scene_of(world: &World, registry: &Registry) -> SavedScene {
     let ids: HashMap<Entity, u64> = world.entities().zip(1..).collect();
-    let entities = world
+    world
         .entities()
         .map(|entity| {
             let components = registry.iter().filter_map(|info| {
                 let mut value = info.get(world, entity)?;
                 value.map_entities(&mut |target| {
-                    Entity::from_bits(ids.get(&target).copied().unwrap_or(NO_ENTITY))
+                    ids.get(&target)
+                        .map_or(Entity::NONE, |&id| Entity::from_bits(id))
                 });
-                Some((info, value))
+                Some((info.name, value))
             });
-            (ids[&entity], SavedEntity(components.collect()))
+            (ids[&entity], components.collect())
         })
-        .collect();
+        .collect()
+}
 
+pub fn write_scene(scene: &SavedScene, registry: &Registry) -> Result<String> {
     #[derive(Serialize)]
     struct File<'a> {
         version: u32,
-        entities: BTreeMap<u64, SavedEntity<'a>>,
+        entities: BTreeMap<u64, Written<'a>>,
     }
+    let entities = scene
+        .iter()
+        .map(|(&id, components)| {
+            let components = components
+                .iter()
+                .map(|(name, value)| {
+                    let info = registry
+                        .get(name)
+                        .ok_or_else(|| anyhow!("there is no component called {name}"))?;
+                    let mut value = value.clone();
+                    value.map_entities(&mut |target| {
+                        let known = scene.contains_key(&target.to_bits());
+                        Entity::from_bits(if known { target.to_bits() } else { NO_ENTITY })
+                    });
+                    Ok((info, value, info.default_value()))
+                })
+                .collect::<Result<_>>()?;
+            Ok((id, Written(components)))
+        })
+        .collect::<Result<_>>()?;
     let file = File {
         version: VERSION,
         entities,
@@ -46,38 +72,70 @@ pub fn save_scene(world: &World, registry: &Registry) -> Result<String> {
     Ok(text)
 }
 
-pub fn save_scene_file(path: &Path, world: &World, registry: &Registry) -> Result<()> {
-    let text = save_scene(world, registry)?;
+pub fn save_scene(world: &World, registry: &Registry) -> Result<String> {
+    write_scene(&scene_of(world, registry), registry)
+}
+
+pub fn save_scene_text(path: &Path, text: &str) -> Result<()> {
     let partial = path.with_added_extension("tmp");
     fs::write(&partial, text)
         .and_then(|()| fs::rename(&partial, path))
         .with_context(|| format!("could not save {}", path.display()))
 }
 
-pub fn load_scene(text: &str, world: &mut World, registry: &Registry) -> Result<Vec<Entity>> {
-    let saved = ron::Options::default().from_str_seed(text, FileSeed(registry))?;
-    let created = saved
-        .keys()
-        .map(|&id| (id, world.spawn(())))
-        .collect::<BTreeMap<u64, Entity>>();
-    let fill = || {
-        for (id, components) in saved {
-            for (info, mut value) in components {
-                let mut missing = None;
-                value.map_entities(&mut |target| match target.to_bits() {
-                    NO_ENTITY => Entity::NONE,
-                    id => *created.get(&id).unwrap_or_else(|| {
+pub fn save_scene_file(path: &Path, world: &World, registry: &Registry) -> Result<()> {
+    save_scene_text(path, &save_scene(world, registry)?)
+}
+
+pub fn read_scene(text: &str, registry: &Registry) -> Result<SavedScene> {
+    let file = ron::Options::default().from_str_seed(text, FileSeed(registry))?;
+    let known: BTreeSet<u64> = file.keys().copied().collect();
+    let mut scene = SavedScene::new();
+    for (id, components) in file {
+        let mut entity = SavedEntity::new();
+        for (info, mut value) in components {
+            let mut missing = None;
+            value.map_entities(&mut |target| match target.to_bits() {
+                NO_ENTITY => Entity::NONE,
+                id => {
+                    if !known.contains(&id) {
                         missing = Some(id);
-                        &Entity::NONE
-                    }),
-                });
-                if let Some(missing) = missing {
-                    let name = info.name;
-                    bail!(
-                        "entity {id}: {name} refers to entity {missing}, which isn't in the file"
-                    );
+                    }
+                    target
                 }
-                info.insert(world, created[&id], value)
+            });
+            if let Some(missing) = missing {
+                let name = info.name;
+                bail!("entity {id}: {name} refers to entity {missing}, which isn't in the file");
+            }
+            let value = info
+                .complete(value)
+                .map_err(|error| anyhow!("entity {id}: {error}"))?;
+            entity.insert(info.name, value);
+        }
+        scene.insert(id, entity);
+    }
+    Ok(scene)
+}
+
+pub fn spawn_scene(
+    scene: &SavedScene,
+    world: &mut World,
+    registry: &Registry,
+) -> Result<BTreeMap<u64, Entity>> {
+    let created: BTreeMap<u64, Entity> = scene.keys().map(|&id| (id, world.spawn(()))).collect();
+    let mut fill = || {
+        for (id, components) in scene {
+            for (name, value) in components {
+                let info = registry
+                    .get(name)
+                    .ok_or_else(|| anyhow!("there is no component called {name}"))?;
+                let mut value = value.clone();
+                value.map_entities(&mut |target| {
+                    let target = created.get(&target.to_bits());
+                    target.copied().unwrap_or(Entity::NONE)
+                });
+                info.insert(world, created[id], value)
                     .map_err(|error| anyhow!("entity {id}: {error}"))?;
             }
         }
@@ -89,6 +147,11 @@ pub fn load_scene(text: &str, world: &mut World, registry: &Registry) -> Result<
         }
         return Err(error);
     }
+    Ok(created)
+}
+
+pub fn load_scene(text: &str, world: &mut World, registry: &Registry) -> Result<Vec<Entity>> {
+    let created = spawn_scene(&read_scene(text, registry)?, world, registry)?;
     Ok(created.into_values().collect())
 }
 
@@ -99,13 +162,18 @@ pub fn load_scene_file(path: &Path, world: &mut World, registry: &Registry) -> R
         .with_context(|| format!("could not load {}", path.display()))
 }
 
-struct SavedEntity<'a>(Vec<(&'a ComponentInfo, Value)>);
+struct Written<'a>(Vec<(&'a ComponentInfo, Value, Value)>);
 
-impl Serialize for SavedEntity<'_> {
+impl Serialize for Written<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(Some(self.0.len()))?;
-        for (info, value) in &self.0 {
-            map.serialize_entry(info.name, &ShapedValue(value, info.shape))?;
+        for (info, value, default) in &self.0 {
+            let changes = ShapedChanges {
+                value,
+                default,
+                shape: info.shape,
+            };
+            map.serialize_entry(info.name, &changes)?;
         }
         map.end()
     }

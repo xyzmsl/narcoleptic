@@ -6,6 +6,8 @@ use crate::{Component, Entity, Reflect, ReflectError, Shape, Value, World};
 pub struct ComponentInfo {
     pub name: &'static str,
     pub shape: &'static Shape,
+    default: fn() -> Value,
+    complete: fn(Value) -> Result<Value, ReflectError>,
     get: fn(&World, Entity) -> Option<Value>,
     insert: fn(&mut World, Entity, Value) -> Result<(), ReflectError>,
     patch: fn(&World, Entity, Value) -> Result<bool, ReflectError>,
@@ -17,6 +19,14 @@ pub struct ComponentInfo {
 }
 
 impl ComponentInfo {
+    pub fn default_value(&self) -> Value {
+        (self.default)()
+    }
+
+    pub fn complete(&self, value: Value) -> Result<Value, ReflectError> {
+        (self.complete)(value).map_err(|error| error.inside(self.name))
+    }
+
     pub fn get(&self, world: &World, entity: Entity) -> Option<Value> {
         (self.get)(world, entity)
     }
@@ -75,6 +85,8 @@ impl Registry {
         let info = ComponentInfo {
             name,
             shape: T::SHAPE,
+            default: || T::default().to_value(),
+            complete: |value| T::from_value(value).map(|component| component.to_value()),
             get: |world, entity| world.get::<T>(entity).map(|component| component.to_value()),
             insert: |world, entity, value| {
                 world.insert(entity, T::from_value(value)?);

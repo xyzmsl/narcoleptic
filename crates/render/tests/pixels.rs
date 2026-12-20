@@ -6,7 +6,7 @@ use std::{
 use glam::{Affine3A, Mat4, Quat, Vec2, Vec3, Vec4};
 use narcoleptic_assets::{Alpha, Assets, Image, Material, Mesh, MeshPart, Model, Texture, Vertex};
 use narcoleptic_ecs::World;
-use narcoleptic_render::{Camera, Frame, Gpu, capture};
+use narcoleptic_render::{Area, Camera, Frame, Gpu, capture};
 use narcoleptic_scene::{Environment, GlobalTransform, MeshRenderer, PointLight, Sun};
 
 const SIZE: (u32, u32) = (300, 200);
@@ -100,10 +100,14 @@ fn looking(position: Vec3, direction: Vec3) -> Camera {
 }
 
 fn draw(scene: &Builder, frame: &Frame) -> Image {
+    draw_sized(scene, frame, SIZE)
+}
+
+fn draw_sized(scene: &Builder, frame: &Frame, size: (u32, u32)) -> Image {
     static GPU: LazyLock<Gpu> = LazyLock::new(|| Gpu::headless().unwrap());
     let assets = Assets::new("");
     assets.add_model("squares", scene.model.clone());
-    capture(&GPU, SIZE, &assets, &scene.world, frame).unwrap()
+    capture(&GPU, size, &assets, &scene.world, frame).unwrap()
 }
 
 fn at(image: &Image, camera: &Camera, point: Vec3) -> [u8; 3] {
@@ -427,4 +431,53 @@ fn more_objects_than_fit_at_first_are_all_drawn() {
     for (x, lit) in [(-6.0, true), (0.0, false), (6.0, true)] {
         assert_eq!(at(&image, &camera, Vec3::X * x)[0] > 100, lit, "{x}");
     }
+}
+
+#[test]
+fn a_view_can_fill_only_part_of_the_window() {
+    let mut scene = dark();
+    let red = glowing(Vec3::X);
+    scene.add(square(Vec3::NEG_Z * 2.0, Vec3::Z, Vec3::Y, 1.0), red);
+    let camera = looking(Vec3::ZERO, Vec3::NEG_Z);
+    let area = Area {
+        x: 150,
+        y: 100,
+        width: 120,
+        height: 80,
+    };
+    let frame = Frame {
+        area: Some(area),
+        ..Frame::new(camera)
+    };
+    let image = draw(&scene, &frame);
+    let middle = image.pixel(area.x + area.width / 2, area.y + area.height / 2);
+    assert!(middle[0] > 100, "{middle:?}");
+    for (x, y) in [(75, 50), (140, 140), (210, 90), (280, 140), (210, 190)] {
+        assert_eq!(image.pixel(x, y)[0], 0, "{x} {y}");
+    }
+    let small = draw_sized(&scene, &Frame::new(camera), (area.width, area.height));
+    for y in 0..area.height {
+        for x in 0..area.width {
+            let (a, b) = (image.pixel(area.x + x, area.y + y), small.pixel(x, y));
+            assert!(a[0].abs_diff(b[0]) <= 1, "{x} {y}: {a:?} {b:?}");
+        }
+    }
+}
+
+#[test]
+fn the_grid_lies_on_the_ground_behind_what_stands_on_it() {
+    let mut scene = dark();
+    scene.add(square(Vec3::Y, Vec3::Z, Vec3::Y, 1.0), glowing(Vec3::Y));
+    let camera = looking(Vec3::new(0.0, 2.0, 4.0), Vec3::new(0.0, -0.4, -1.0));
+    let with = Frame {
+        grid: true,
+        ..Frame::new(camera)
+    };
+    let (plain, grid) = (draw(&scene, &Frame::new(camera)), draw(&scene, &with));
+    let on_line = Vec3::new(1.0, 0.0, 0.5);
+    let between = Vec3::new(0.5, 0.0, 1.5);
+    let hidden = Vec3::new(0.0, 0.0, -3.0);
+    assert!(at(&grid, &camera, on_line)[0] > at(&plain, &camera, on_line)[0] + 20);
+    assert_eq!(at(&grid, &camera, between), at(&plain, &camera, between));
+    assert_eq!(at(&grid, &camera, hidden), at(&plain, &camera, hidden));
 }

@@ -71,13 +71,13 @@ Sizes are relative: S, M, L. A phase is finished when its "Done when" line is tr
 
 **Done when:** you can build and test a level without editing files.
 
-- [ ] Viewport
-- [ ] Scene tree
-- [ ] Inspector
-- [ ] Move, rotate and scale gizmos
-- [ ] Undo and redo
-- [ ] Scene save and load from the editor
-- [ ] Play button
+- [x] Viewport
+- [x] Scene tree
+- [x] Inspector
+- [x] Move, rotate and scale gizmos
+- [x] Undo and redo
+- [x] Scene save and load from the editor
+- [x] Play button
 
 ## Phase 7: The game (L)
 
@@ -105,6 +105,11 @@ Found while building, not yet assigned to a phase.
 - [ ] Let scripts look for what is in a direction or near a place
 - [ ] Type definitions for scripts, so that code editors can complete and check them
 - [ ] Load models in the background, so that new ones don't cause a pause
+- [ ] Reload models while the editor or the game runs
+- [ ] Change the colors of a model in the editor
+- [ ] Copy and paste between scenes
+- [ ] Look at and change objects in the editor while playing
+- [ ] Play with several players from the editor
 - [ ] Compressed textures in cooked files, to use less GPU memory
 - [ ] Reflections and indirect light from the scene itself, so that rooms don't get sky light through their roof
 

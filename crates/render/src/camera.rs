@@ -19,7 +19,7 @@ impl Camera {
         (right, right.cross(self.direction))
     }
 
-    pub(crate) fn half_extent(&self, aspect: f32) -> Vec2 {
+    pub fn half_extent(&self, aspect: f32) -> Vec2 {
         let half_height = (self.fov_y * 0.5).tan();
         Vec2::new(half_height * aspect, half_height)
     }

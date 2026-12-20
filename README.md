@@ -1,16 +1,17 @@
 # Narcoleptic
 
-Narcoleptic is a 3D game engine written in Rust. It can currently run scenes made of Blender models, with physics and sound, and let you walk around in them, alone or with others. Games are scripted in Luau. See the [scripting guide](docs/scripting.md), the [plan](docs/plan.md) and the [roadmap](docs/roadmap.md).
+Narcoleptic is a 3D game engine written in Rust. It has a level editor, physics, sound, multiplayer and Luau scripts, and uses models from Blender. See the [editor guide](docs/editor.md), the [scripting guide](docs/scripting.md), the [plan](docs/plan.md) and the [roadmap](docs/roadmap.md).
 
 ```sh
 cargo run                                      # run the demo scene
+cargo run -p editor                            # build levels
 cargo run -- my_model.glb                      # look at your own model
 cargo run -- --help                            # all options
 cargo test --workspace                         # some tests need a GPU
 cargo run --target x86_64-pc-windows-gnu       # Windows build, run through Wine
 ```
 
-The Windows build needs `mingw-w64-gcc` and `rustup target add x86_64-pc-windows-gnu`.
+Building needs a C++ compiler, for Luau. The Windows build needs `mingw-w64-gcc` and `rustup target add x86_64-pc-windows-gnu`.
 
 ## Controls
 
@@ -44,17 +45,11 @@ cargo run -- --connect 192.168.1.20       # join either of them
 
 ## Making a scene
 
-1. Export from Blender as glTF 2.0 (`.glb`) with **Punctual Lights** and **Cameras** turned on. Sun and point lights are supported.
-2. Turn the model into a scene, keeping both files in the same folder:
+Start the [editor](docs/editor.md) and save a new scene, or open an existing one.
 
-   ```sh
-   cargo run -- assets/my_model.glb --save assets/my_model.scene.ron
-   ```
+To use your own models, export them from Blender as glTF 2.0 (`.glb`) into the same folder as the scene, and drag them into the view. Turn on **Punctual Lights** and **Cameras** in the export to include those. Sun and point lights are supported.
 
-3. Edit the scene file. For example, add `"Spin": (degrees_per_second: 90.0),` to an entity to make it turn.
-4. Run it with `cargo run -- assets/my_model.scene.ron`.
-
-Saving again replaces the scene file, including your edits.
+Scenes are text files, so you can also edit them by hand.
 
 Some useful components. `assets/demo.scene.ron` has examples of all of them:
 
@@ -82,6 +77,7 @@ Some useful components. `assets/demo.scene.ron` has examples of all of them:
 | `crates/script` | Luau scripts |
 | `crates/render` | The renderer |
 | `crates/runtime` | Window, main loop, controls and debug overlay |
+| `editor` | The level editor |
 | `player` | The program that runs a scene, with or without a window |
 | `server` | The rules of the game, and the dedicated server |
 | `assets` | The demo scene, its scripts and sounds, and the controls |

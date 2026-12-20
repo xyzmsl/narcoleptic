@@ -23,11 +23,11 @@ pub struct Overlay {
 }
 
 impl Overlay {
-    pub fn new(window: &Window, gpu_name: String, max_texture_size: usize) -> Self {
+    pub fn new(window: &Window, gpu_name: String, max_texture_size: usize, visible: bool) -> Self {
         let context = egui::Context::default();
         let viewport = context.viewport_id();
         Self {
-            visible: true,
+            visible,
             stats: DrawStats::default(),
             gpu: GpuTimes::default(),
             gpu_sum: GpuTimes::default(),
@@ -49,7 +49,7 @@ impl Overlay {
     }
 
     pub fn on_event(&mut self, window: &Window, event: &WindowEvent) -> bool {
-        self.state.on_window_event(window, event).consumed && self.visible
+        self.state.on_window_event(window, event).consumed
     }
 
     pub fn count_frame(&mut self, stats: DrawStats, busy: Duration) {
@@ -73,7 +73,7 @@ impl Overlay {
         let input = self.state.take_egui_input(window);
         let context = self.state.egui_ctx().clone();
         let output = context.run_ui(input, |ui| {
-            game.screen_ui(world, ui.ctx());
+            game.screen_ui(world, ui);
             if self.visible {
                 self.contents(ui.ctx(), game, world);
             }

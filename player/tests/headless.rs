@@ -105,6 +105,8 @@ fn physics_is_repeatable_and_settles() {
                 let numbers = rest.split(')').next().unwrap();
                 let numbers: Vec<f32> = numbers.split(", ").map(|n| n.parse().unwrap()).collect();
                 places.push((name.clone(), numbers.try_into().unwrap()));
+            } else if line.starts_with("\"Transform\": (") {
+                places.push((name.clone(), [0.0; 3]));
             }
         }
         places

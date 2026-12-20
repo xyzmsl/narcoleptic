@@ -169,3 +169,16 @@ fn scripts_and_their_data_are_saved() {
     let error = load_scene(&twice, &mut World::new(), &registry).unwrap_err();
     assert!(error.to_string().contains("open is there twice"), "{error}");
 }
+
+#[test]
+fn files_only_contain_what_differs_from_the_defaults() {
+    let registry = registry();
+    let mut world = World::new();
+    world.spawn((Transform::from_translation(Vec3::X), PointLight::default()));
+    let text = save_scene(&world, &registry).unwrap();
+    assert!(text.contains("\"PointLight\": (),"), "{text}");
+    assert!(
+        text.contains("\"Transform\": (translation: (1.0, 0.0, 0.0)),"),
+        "{text}"
+    );
+}

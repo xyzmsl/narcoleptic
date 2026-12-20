@@ -9,7 +9,7 @@ use glam::Vec2;
 use narcoleptic_assets::Assets;
 use narcoleptic_core::{FixedStep, TICK_RATE};
 use narcoleptic_ecs::World;
-use narcoleptic_render::{Frame, GpuTimes, Presented, WindowRenderer};
+use narcoleptic_render::{GpuTimes, Presented, WindowRenderer};
 use narcoleptic_scene::update_transforms;
 use winit::{
     application::ApplicationHandler,
@@ -34,6 +34,7 @@ pub struct WindowOptions {
     pub size: (u32, u32),
     pub fullscreen: bool,
     pub max_frames: Option<u64>,
+    pub overlay: bool,
 }
 
 pub fn run(
@@ -177,7 +178,12 @@ impl<G: Game> App<G> {
         )?;
         window.request_redraw();
         Ok(View {
-            overlay: Overlay::new(&window, renderer.gpu_name(), renderer.max_texture_size()),
+            overlay: Overlay::new(
+                &window,
+                renderer.gpu_name(),
+                renderer.max_texture_size(),
+                self.options.overlay,
+            ),
             window,
             renderer,
             last_frame: Instant::now(),
@@ -213,10 +219,13 @@ impl<G: Game> App<G> {
             .overlay
             .run(&view.window, &mut self.game, &mut self.world);
         let alpha = self.clock.alpha();
-        let frame = Frame {
-            alpha,
-            ..self.game.frame(&self.world, alpha)
-        };
+        let frame = self.game.frame(&self.world, alpha);
+        if let Some(title) = self.game.title()
+            && title != self.options.title
+        {
+            view.window.set_title(&title);
+            self.options.title = title;
+        }
         let window = &view.window;
         let mut busy = Duration::ZERO;
         let presented = view
@@ -241,6 +250,9 @@ impl<G: Game> App<G> {
                 }
             }
             Presented::Skipped => view.retry_at = Some(Instant::now() + RETRY_DELAY),
+        }
+        if self.game.wants_to_close() {
+            event_loop.exit();
         }
         Ok(())
     }
@@ -268,7 +280,20 @@ impl<G: Game> App<G> {
                 | WindowEvent::MouseWheel { .. }
         );
         let hidden = is_mouse && self.input.mouse_captured();
-        let used_by_overlay = !hidden && view.overlay.on_event(&view.window, event);
+        let released = matches!(
+            event,
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                ..
+            }
+        );
+        let consumed = (!hidden || released) && view.overlay.on_event(&view.window, event);
+        let used_by_overlay = match self.game.pointer_in_view() {
+            _ if hidden => false,
+            Some(inside) if is_mouse => !inside,
+            Some(_) => consumed,
+            None => consumed && view.overlay.visible,
+        };
         match event {
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(key) = event.physical_key else {
@@ -349,7 +374,7 @@ impl<G: Game> ApplicationHandler for App<G> {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         self.on_input(&event);
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested if self.game.may_close() => event_loop.exit(),
             WindowEvent::Resized(size) => {
                 if let Some(view) = &mut self.view {
                     view.renderer.resize(size.into());

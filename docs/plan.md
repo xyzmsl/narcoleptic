@@ -26,7 +26,7 @@ We write our own move/rotate/scale gizmo, since `transform-gizmo-egui` is still 
 
 ## How the parts fit together
 
-- **World** (`crates/ecs`): entities made of components. `#[derive(Component)]` describes a component's fields, and registering it makes it available by name. Scene files, replication and Luau use this, and the inspector will too.
+- **World** (`crates/ecs`): entities made of components. `#[derive(Component)]` describes a component's fields, and registering it makes it available by name. Scene files, replication, Luau and the editor use this.
 - **Scene files** (`.scene.ron`): readable text, meant to be edited by hand and compared in Git. Missing fields get their default, and mistakes are reported with their line. Anything that shouldn't be saved implements `Component` by hand.
 - **Models** (`crates/assets`): the first load converts a `.glb` into a cooked file in `.cooked`, next to the assets. Later loads use that until the source changes. Cooked files are safe to delete and aren't in Git.
 - **Ticks:** game logic only changes the world in `Game::tick`. The same scene and number of ticks always give the same result on the same build.
@@ -59,6 +59,16 @@ All of this is in `crates/net`.
 - **Using things:** the client sends where the player looks and whether they press E. The server decides what that is, and tells the client through the `LooksAt` component, so both always agree.
 - **Cost:** 1000 scripts that each change something in every tick take 3 to 6 ms per tick in the development build.
 
+## Editor
+
+`editor` is a program of its own. [editor.md](editor.md) explains how to use it.
+
+- **The scene file is the document:** the editor changes the scene as data and shows it through the normal renderer. Objects keep their numbers, so that a small change stays small in Git.
+- **Undo:** every step stores the changed objects before and after. One drag is one step.
+- **Play runs the real game:** it starts a server and a client from the document, so testing in the editor is the same as playing. The document isn't involved, and a crash of the game doesn't take it down.
+- **Properties need no extra code:** they are made from the component descriptions. Only details such as units, color pickers and lists of files are added by hand.
+- **Tests without a window:** they click, drag and type in the real interface.
+
 ## Performance
 
 `cargo run -- --benchmark --size 1920x1080` measures the CPU and GPU time of a scene without a window. The debug overlay (F1) shows the same while playing. At the end of phase 3, the demo needs about 1 ms of each per frame on an RTX 2060, in the development build.
@@ -70,7 +80,7 @@ The phases and their checklists are in [roadmap.md](roadmap.md). Multiplayer com
 ## Testing
 
 - **Each phase:** simulation tests without a window, scene round-trip tests, and network tests with simulated lag and loss.
-- **Windows:** Wine catches build and basic runtime problems, but not driver bugs. It also lacks some network options, so there we fall back to a plain socket. We still need a test on a real Windows PC.
+- **Windows:** Wine catches build and basic runtime problems, but not driver bugs. It also lacks some network options, so there we fall back to a plain socket. It mistakes some letters for media keys (D, for example), so a few editor shortcuts don't work there. We still need a test on a real Windows PC.
 
 ## Main risks
 

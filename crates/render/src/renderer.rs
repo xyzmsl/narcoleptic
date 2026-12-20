@@ -31,6 +31,28 @@ pub struct Frame {
     pub sun_shadows: bool,
     pub point_shadows: bool,
     pub alpha: f32,
+    pub area: Option<Area>,
+    pub grid: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Area {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Area {
+    pub(crate) fn inside(self, width: u32, height: u32) -> Self {
+        let (x, y) = (self.x.min(width - 1), self.y.min(height - 1));
+        Self {
+            x,
+            y,
+            width: self.width.clamp(1, width - x),
+            height: self.height.clamp(1, height - y),
+        }
+    }
 }
 
 impl Frame {
@@ -41,6 +63,8 @@ impl Frame {
             sun_shadows: true,
             point_shadows: true,
             alpha: 1.0,
+            area: None,
+            grid: false,
         }
     }
 }
@@ -194,6 +218,7 @@ pub struct Renderer {
     shadow_opaque: wgpu::RenderPipeline,
     shadow_masked: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
+    grid: wgpu::RenderPipeline,
     tonemap: wgpu::RenderPipeline,
     timer: Option<GpuTimer>,
 }
@@ -299,6 +324,7 @@ impl Renderer {
             shadow_opaque: pipelines.shadow(false),
             shadow_masked: pipelines.shadow(true),
             sky: pipelines.sky(),
+            grid: pipelines.grid(),
             tonemap,
             material_layout,
             frame_layout,
@@ -307,9 +333,14 @@ impl Renderer {
         }
     }
 
-    pub fn resize(&mut self, gpu: &Gpu, size: (u32, u32)) {
-        self.targets = Targets::new(&gpu.device, size, &self.tonemap);
-        self.size = size;
+    pub fn fit(&mut self, gpu: &Gpu, frame: &Frame, (width, height): (u32, u32)) -> Frame {
+        let area = frame.area.map(|area| area.inside(width, height));
+        let size = area.map_or((width, height), |area| (area.width, area.height));
+        if size != self.size {
+            self.targets = Targets::new(&gpu.device, size, &self.tonemap);
+            self.size = size;
+        }
+        Frame { area, ..*frame }
     }
 
     pub fn draw(
@@ -349,11 +380,16 @@ impl Renderer {
         self.mark(encoder, 0);
         self.draw_shadows(encoder, &instances, &shadow_views, &mut stats);
         self.mark(encoder, 1);
-        self.draw_world(encoder, &instances, &world_view, &mut stats);
+        self.draw_world(encoder, &instances, &world_view, frame.grid, &mut stats);
         self.instances = Some(instances);
         self.mark(encoder, 2);
 
         let mut pass = color_pass(encoder, "tonemap", target);
+        if let Some(area) = frame.area {
+            let [x, y, width, height] =
+                [area.x, area.y, area.width, area.height].map(|length| length as f32);
+            pass.set_viewport(x, y, width, height, 0.0, 1.0);
+        }
         pass.set_pipeline(&self.tonemap);
         pass.set_bind_group(0, &self.targets.tonemap_bind_group, &[]);
         pass.draw(0..3, 0..1);
@@ -687,6 +723,7 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
         instances: &Instances,
         view: &WorldView,
+        grid: bool,
         stats: &mut DrawStats,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -730,6 +767,10 @@ impl Renderer {
         draw(&mut pass, &view.opaque);
         pass.set_pipeline(&self.sky);
         pass.draw(0..3, 0..1);
+        if grid {
+            pass.set_pipeline(&self.grid);
+            pass.draw(0..3, 0..1);
+        }
         draw(&mut pass, &view.blended);
     }
 }
@@ -997,22 +1038,44 @@ impl<'a> PipelineFactory<'a> {
         self.full_screen(
             &shader,
             Some(&self.sky_layout),
-            HDR_FORMAT,
+            HDR_FORMAT.into(),
             Some(depth),
+            multisample(),
+        )
+    }
+
+    fn grid(&self) -> wgpu::RenderPipeline {
+        let shader = self.shader(
+            "grid",
+            concat!(
+                include_str!("shaders/frame.wgsl"),
+                include_str!("shaders/grid.wgsl")
+            ),
+        );
+        let target = wgpu::ColorTargetState {
+            format: HDR_FORMAT,
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        };
+        self.full_screen(
+            &shader,
+            Some(&self.sky_layout),
+            target,
+            Some(depth_state(false, Default::default())),
             multisample(),
         )
     }
 
     fn tonemap(&self) -> wgpu::RenderPipeline {
         let shader = self.shader("tonemap", include_str!("shaders/tonemap.wgsl"));
-        self.full_screen(&shader, None, self.output, None, Default::default())
+        self.full_screen(&shader, None, self.output.into(), None, Default::default())
     }
 
     fn full_screen(
         &self,
         shader: &wgpu::ShaderModule,
         layout: Option<&wgpu::PipelineLayout>,
-        format: wgpu::TextureFormat,
+        target: wgpu::ColorTargetState,
         depth_stencil: Option<wgpu::DepthStencilState>,
         multisample: wgpu::MultisampleState,
     ) -> wgpu::RenderPipeline {
@@ -1033,7 +1096,7 @@ impl<'a> PipelineFactory<'a> {
                     module: shader,
                     entry_point: Some("fs_main"),
                     compilation_options: Default::default(),
-                    targets: &[Some(format.into())],
+                    targets: &[Some(target)],
                 }),
                 multiview_mask: None,
                 cache: None,

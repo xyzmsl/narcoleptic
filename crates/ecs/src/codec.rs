@@ -71,6 +71,37 @@ impl Serialize for ShapedValue<'_> {
     }
 }
 
+pub struct ShapedChanges<'a> {
+    pub value: &'a Value,
+    pub default: &'a Value,
+    pub shape: &'static Shape,
+}
+
+impl Serialize for ShapedChanges<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match (self.value, self.default, self.shape) {
+            (
+                Value::Struct(values),
+                Value::Struct(defaults),
+                Shape::Struct { name, fields, .. },
+            ) if values.len() == fields.len() && defaults.len() == fields.len() => {
+                let changed: Vec<_> = values
+                    .iter()
+                    .zip(defaults)
+                    .zip(*fields)
+                    .filter(|((value, default), _)| value.1 != default.1)
+                    .collect();
+                let mut output = s.serialize_struct(name, changed.len())?;
+                for (((_, value), _), field) in changed {
+                    output.serialize_field(field.name, &ShapedValue(value, field.shape))?;
+                }
+                output.end()
+            }
+            _ => ShapedValue(self.value, self.shape).serialize(s),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct ShapedSeed(pub &'static Shape);
 

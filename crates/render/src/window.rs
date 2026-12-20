@@ -85,7 +85,6 @@ impl WindowRenderer {
         }
         (self.config.width, self.config.height) = (width, height);
         self.surface.configure(&self.gpu.device, &self.config);
-        self.renderer.resize(&self.gpu, (width, height));
     }
 
     pub fn draw(
@@ -137,6 +136,8 @@ impl WindowRenderer {
             Current::Validation => bail!("the GPU rejected the window's surface"),
         };
         let view = texture.texture.create_view(&Default::default());
+        let size = (self.config.width, self.config.height);
+        let frame = &self.renderer.fit(&self.gpu, frame, size);
         let Gpu { device, queue, .. } = &self.gpu;
         let mut encoder = device.create_command_encoder(&Default::default());
         let stats = self
