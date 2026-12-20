@@ -1,4 +1,10 @@
-use std::{collections::BTreeMap, path::Path, rc::Rc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail};
 use glam::{Quat, Vec3};
@@ -7,14 +13,15 @@ use narcoleptic_core::TICK_RATE;
 use narcoleptic_ecs::{Component, Entity, Registry, Value, World};
 use narcoleptic_net::{Connection, Listener, NextInput, PeerEvent, PeerId, Rules, Server};
 use narcoleptic_physics::{
-    Character, CharacterInput, CharacterMotion, Impact, Paused, Physics, RigidBody, Touch,
+    Actions, Body, Cast, Character, CharacterMotion, CharacterState, Contacts, History, Impact,
+    Movement, Paused, Physics, PlayerInput, PlayerIntent, RigidBody, Touch, aim, own_intent,
 };
 use narcoleptic_project::Project;
 use narcoleptic_scene::{
-    Environment, LooksAt, Name, Parent, Transform, Usable, despawn_tree, load_scene_file,
+    Data, Environment, LooksAt, Name, Parent, Transform, Usable, despawn_tree, load_scene_file,
     save_scene_file, spawn_model,
 };
-use narcoleptic_script::{ScriptRunner, Side, Sound};
+use narcoleptic_script::{Message, Note, ScriptRunner, Side, Sound};
 use serde::{Deserialize, Serialize};
 
 const QUIETEST_IMPACT: f32 = 0.6;
@@ -48,6 +55,21 @@ pub enum GameEvent {
         position: Vec3,
         volume: f32,
     },
+    Message {
+        entity: u64,
+        name: String,
+        data: Vec<u8>,
+    },
+    Level {
+        scene: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToGame {
+    pub entity: u64,
+    pub name: String,
+    pub data: Vec<u8>,
 }
 
 struct Start {
@@ -58,8 +80,9 @@ struct Start {
 struct Player {
     entity: Entity,
     start: Vec3,
-    pitch: f32,
-    uses: bool,
+    intent: PlayerIntent,
+    late: bool,
+    silent: bool,
 }
 
 pub struct GameServer {
@@ -67,9 +90,15 @@ pub struct GameServer {
     registry: Registry,
     assets: Rc<Assets>,
     project: Project,
-    physics: Physics,
+    physics: Rc<RefCell<Physics>>,
+    history: Rc<RefCell<History>>,
     net: Server,
     scripts: ScriptRunner,
+    movement: ScriptRunner,
+    scene: String,
+    known: BTreeSet<PeerId>,
+    joined: Vec<Entity>,
+    actions: Rc<Actions>,
     places: Vec<Entity>,
     starts: Option<Vec<Start>>,
     players: BTreeMap<PeerId, Player>,
@@ -93,22 +122,47 @@ impl GameServer {
             }
             _ => bail!("{} is not a .ron, .glb or .gltf file", scene.display()),
         }
-        Ok(Self::new(world, registry, assets, project))
+        let mut server = Self::new(world, registry, assets, project);
+        let name = scene.file_name().unwrap_or_default().to_string_lossy();
+        server.set_scene(&name);
+        Ok(server)
+    }
+
+    pub fn set_scene(&mut self, name: &str) {
+        self.scene = name.to_owned();
+        self.scripts.set_scene(name);
+    }
+
+    pub fn set_saves(&mut self, folder: PathBuf) {
+        self.scripts.set_saves(Some(folder));
     }
 
     pub fn new(world: World, registry: Registry, assets: Rc<Assets>, project: &Project) -> Self {
-        let mut places = Vec::new();
-        world.each::<(&Character,)>(|entity, _| places.push(entity));
         let mut net = Server::new(&registry, project.players as usize);
         net.set_rules(rules(project));
         let mut physics = Physics::default();
         physics.set_gravity(project.gravity);
+        let physics = Rc::new(RefCell::new(physics));
+        let history = Rc::new(RefCell::new(History::default()));
+        let mut scripts = ScriptRunner::new(Side::Server, registry.clone(), assets.clone());
+        scripts.set_physics(physics.clone());
+        scripts.set_history(history.clone());
+        scripts.set_gravity(project.gravity);
+        let mut movement = ScriptRunner::new(Side::Movement, registry.clone(), assets.clone());
+        movement.set_physics(physics.clone());
+        movement.set_gravity(project.gravity);
         Self {
+            places: places(&world),
             world,
             net,
             project: project.clone(),
-            scripts: ScriptRunner::new(Side::Server, registry.clone(), assets.clone()),
-            places,
+            scripts,
+            movement,
+            history,
+            scene: String::new(),
+            known: BTreeSet::new(),
+            joined: Vec::new(),
+            actions: Rc::default(),
             registry,
             assets,
             physics,
@@ -134,7 +188,7 @@ impl GameServer {
     }
 
     pub fn script_problem(&self) -> Option<&str> {
-        self.scripts.problem()
+        self.scripts.problem().or(self.movement.problem())
     }
 
     pub fn close(&mut self, reason: &str) {
@@ -171,8 +225,14 @@ impl GameServer {
                 volume,
             });
         }
+        self.send_messages();
         self.catch_the_fallen();
         self.look_around();
+        if let Some(scene) = self.scripts.take_level()
+            && let Err(error) = self.change_level(&scene)
+        {
+            log::error!("the level can't be changed: {error:#}");
+        }
         self.net.send(&mut self.world);
     }
 
@@ -190,7 +250,12 @@ impl GameServer {
                 transform.rotation = (turn * transform.rotation).normalize();
             });
         self.run_scripts(dt);
-        let contacts = self.physics.step(&mut self.world, &self.assets, dt);
+        let contacts = self.move_everything(dt);
+        let tick = self.net.tick() + 1;
+        let physics = self.physics.borrow();
+        physics.remember(&mut self.history.borrow_mut(), tick);
+        drop(physics);
+        self.scripts.set_net_tick(tick);
         for touch in contacts.touches {
             let Touch {
                 entities: [a, b],
@@ -206,8 +271,17 @@ impl GameServer {
     fn run_scripts(&mut self, dt: f32) {
         let players = self.players.values().map(|player| player.entity);
         self.scripts.set_players(players);
-        for player in self.players.values_mut() {
-            if !std::mem::take(&mut player.uses) {
+        let inputs = self.players.values().map(|player| {
+            let mut intent = player.intent.clone();
+            if player.late {
+                intent.input.pressed = 0;
+            }
+            (player.entity, intent)
+        });
+        self.scripts.set_inputs(inputs);
+        self.receive_messages();
+        for player in self.players.values() {
+            if player.late || player.intent.pressed("use") != Some(true) {
                 continue;
             }
             let target = self.world.get::<LooksAt>(player.entity).map(|at| at.0);
@@ -216,6 +290,11 @@ impl GameServer {
             }
         }
         self.scripts.tick(&mut self.world, dt);
+        for player in std::mem::take(&mut self.joined) {
+            if self.world.contains(player) {
+                self.scripts.player_changed(&mut self.world, player, true);
+            }
+        }
     }
 
     fn look_around(&mut self) {
@@ -229,11 +308,16 @@ impl GameServer {
                 continue;
             };
             let eyes = place.translation + Vec3::Y * character;
-            let direction = place.rotation * Quat::from_rotation_x(player.pitch) * Vec3::NEG_Z;
-            let seen = self
-                .physics
-                .look(eyes, direction, self.project.reach, player.entity);
-            let target = seen.and_then(|(entity, _)| self.usable(entity));
+            let input = &player.intent.input;
+            let seen = self.physics.borrow().cast(&Cast {
+                from: eyes,
+                direction: aim(input.yaw, input.pitch),
+                distance: self.project.reach,
+                radius: 0.0,
+                ignored: &|entity| entity == player.entity,
+                past: None,
+            });
+            let target = seen.and_then(|hit| self.usable(hit.entity));
             let now = LooksAt(target.unwrap_or(Entity::NONE));
             let before = self.world.get::<LooksAt>(player.entity).map(|at| *at);
             if before != Some(now) {
@@ -257,20 +341,17 @@ impl GameServer {
         for event in self.net.receive(now) {
             match event {
                 PeerEvent::Joined(id) => {
-                    if let Some((player, start)) = self.spawn_player(id) {
-                        let seat = Player {
-                            entity: player,
-                            start,
-                            pitch: 0.0,
-                            uses: false,
-                        };
-                        self.players.insert(id, seat);
-                        self.net.set_player(id, Some(player));
-                    }
+                    self.known.insert(id);
+                    let scene = self.scene.clone();
+                    self.net.send_event(id, &GameEvent::Level { scene });
+                    self.seat(id, None);
                     log::info!("player {} joined, {} here", id.0, self.net.peers().count());
                 }
                 PeerEvent::Left(id, reason) => {
+                    self.known.remove(&id);
                     if let Some(player) = self.players.remove(&id) {
+                        self.scripts
+                            .player_changed(&mut self.world, player.entity, false);
                         despawn_tree(&mut self.world, player.entity);
                     }
                     log::info!(
@@ -281,6 +362,143 @@ impl GameServer {
                 }
             }
         }
+    }
+
+    fn seat(&mut self, id: PeerId, data: Option<Data>) {
+        let spawned = self.spawn_player(id);
+        self.net.set_player(id, spawned.map(|(player, _)| player));
+        let Some((player, start)) = spawned else {
+            return;
+        };
+        if let Some(data) = data {
+            let mut kept = self
+                .world
+                .get::<Data>(player)
+                .map(|data| data.clone())
+                .unwrap_or_default();
+            kept.0.extend(data.0);
+            self.world.insert(player, kept);
+        }
+        let place = self.world.get::<Transform>(player).map(|place| *place);
+        let input = PlayerInput {
+            yaw: place.map_or(0.0, |place| {
+                let forward = place.rotation * Vec3::NEG_Z;
+                (-forward.x).atan2(-forward.z)
+            }),
+            ..Default::default()
+        };
+        let seat = Player {
+            entity: player,
+            start,
+            intent: PlayerIntent::from_player(self.net.actions(id), input),
+            late: false,
+            silent: true,
+        };
+        self.players.insert(id, seat);
+        let players = self.players.values().map(|player| player.entity);
+        self.scripts.set_players(players);
+        self.joined.push(player);
+    }
+
+    pub fn change_level(&mut self, scene: &str) -> Result<()> {
+        let path = self.assets.path(scene)?;
+        let mut world = World::new();
+        load_scene_file(&path, &mut world, &self.registry)?;
+        let data: BTreeMap<PeerId, Data> = self
+            .players
+            .iter()
+            .filter_map(|(&id, player)| Some((id, self.world.get::<Data>(player.entity)?.clone())))
+            .collect();
+        for entity in self.world.entities().collect::<Vec<_>>() {
+            self.world.despawn(entity);
+        }
+        self.players.clear();
+        self.joined.clear();
+        self.history.borrow_mut().clear();
+        load_scene_file(&path, &mut self.world, &self.registry)?;
+        self.places = places(&self.world);
+        self.starts = None;
+        self.set_scene(scene);
+        self.net.broadcast(&GameEvent::Level {
+            scene: scene.to_owned(),
+        });
+        for id in self.known.clone() {
+            self.seat(id, data.get(&id).cloned());
+        }
+        log::info!("changed the level to {scene}");
+        Ok(())
+    }
+
+    fn send_messages(&mut self) {
+        for message in self.scripts.take_messages() {
+            let event = GameEvent::Message {
+                entity: message.entity.to_bits(),
+                name: message.name,
+                data: message.data.encode(),
+            };
+            let Some(player) = message.player else {
+                self.net.broadcast(&event);
+                continue;
+            };
+            let mut seats = self.players.iter();
+            if let Some((&id, _)) = seats.find(|(_, seat)| seat.entity == player) {
+                self.net.send_event(id, &event);
+            }
+        }
+    }
+
+    fn receive_messages(&mut self) {
+        for (id, bytes) in self.net.take_messages() {
+            let message: Option<ToGame> = postcard::from_bytes(&bytes).ok();
+            let data = message
+                .as_ref()
+                .and_then(|message| Note::decode(&message.data));
+            let (Some(message), Some(data)) = (message, data) else {
+                log::warn!("player {} sent an unknown message", id.0);
+                continue;
+            };
+            let message = Message {
+                entity: Entity::from_bits(message.entity),
+                name: message.name,
+                data,
+                player: self.players.get(&id).map(|player| player.entity),
+            };
+            self.scripts.message(&mut self.world, &message);
+        }
+    }
+
+    fn move_everything(&mut self, dt: f32) -> Contacts {
+        self.movement.refresh();
+        self.physics
+            .borrow_mut()
+            .prepare(&mut self.world, &self.assets);
+        let characters = self.physics.borrow().characters();
+        for character in characters {
+            if self.world.has::<Paused>(character) {
+                continue;
+            }
+            let mut seats = self.players.values();
+            let player = seats.find(|player| player.entity == character);
+            let found = match player {
+                Some(player) => {
+                    let mut intent = player.intent.clone().watched_by(&self.world, character);
+                    intent.aims = !player.silent;
+                    Body::read(&self.world, character).map(|body| (body, intent))
+                }
+                None => own_intent(&self.world, character, &self.actions),
+            };
+            let Some((mut body, intent)) = found else {
+                continue;
+            };
+            let steered = self
+                .movement
+                .steer(&mut self.world, character, &mut body, &intent, dt);
+            self.physics
+                .borrow_mut()
+                .advance(character, &mut body, &intent, steered, dt);
+            body.write(&mut self.world, character);
+        }
+        self.physics.borrow_mut().finish(&mut self.world, dt)
     }
 
     fn take_starts(&mut self) -> Vec<Start> {
@@ -340,37 +558,44 @@ impl GameServer {
 
     fn listen_to_players(&mut self) {
         for (&id, seat) in &mut self.players {
-            let player = seat.entity;
-            let input = match self.net.next_input(id) {
-                NextInput::Ready(input) => Some(input),
-                NextInput::Missing => None,
+            let next = self.net.next_input(id);
+            seat.late = !matches!(next, NextInput::Ready(_));
+            match next {
+                NextInput::Ready(input) => {
+                    seat.intent.input = PlayerInput {
+                        pitch: input.pitch.clamp(-STEEPEST, STEEPEST),
+                        ..input
+                    };
+                    seat.silent = false;
+                }
+                NextInput::Missing => {
+                    let PlayerInput {
+                        heading,
+                        yaw,
+                        pitch,
+                        seen,
+                        ..
+                    } = seat.intent.input;
+                    seat.intent.input = PlayerInput {
+                        heading,
+                        yaw,
+                        pitch,
+                        seen,
+                        ..Default::default()
+                    };
+                }
                 NextInput::Late => {
-                    self.world.insert(player, Paused);
+                    self.world.insert(seat.entity, Paused);
                     continue;
                 }
-            };
-            self.world.remove::<Paused>(player);
-            let character = input.map(|input| input.character()).unwrap_or_default();
-            self.world.insert::<CharacterInput>(player, character);
-            if let Some(input) = input {
-                seat.pitch = input.pitch.clamp(-STEEPEST, STEEPEST);
-                seat.uses |= input.interact;
             }
-            if let Some(input) = input
-                && let Some(mut place) = self.world.get_mut::<Transform>(player)
-            {
-                place.rotation = Quat::from_rotation_y(input.yaw);
-            }
+            self.world.remove::<Paused>(seat.entity);
         }
     }
 
     fn catch_the_fallen(&mut self) {
-        for &Player {
-            entity: player,
-            start,
-            ..
-        } in self.players.values()
-        {
+        for seat in self.players.values() {
+            let (player, start) = (seat.entity, seat.start);
             let mut fell = false;
             if let Some(mut place) = self.world.get_mut::<Transform>(player)
                 && place.translation.y < self.project.lowest_player
@@ -380,6 +605,7 @@ impl GameServer {
             }
             if fell {
                 self.world.insert(player, CharacterMotion::default());
+                self.world.remove::<CharacterState>(player);
             }
         }
         if self.starts.is_some() {
@@ -395,6 +621,12 @@ impl GameServer {
             }
         }
     }
+}
+
+fn places(world: &World) -> Vec<Entity> {
+    let mut places = Vec::new();
+    world.each::<(&Character,)>(|entity, _| places.push(entity));
+    places
 }
 
 pub fn rules(project: &Project) -> Rules {

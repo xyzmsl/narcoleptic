@@ -59,6 +59,10 @@ impl Shown {
         path.push_back(now);
     }
 
+    pub fn tick(&self) -> f64 {
+        self.tick.unwrap_or(0.0)
+    }
+
     pub fn delay(&self) -> i64 {
         let longest = self.staleness.iter().copied().max().unwrap_or(0);
         let shortest = self.staleness.iter().copied().min().unwrap_or(0);

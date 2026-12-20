@@ -99,16 +99,17 @@ Sizes are relative: S, M, L. A phase is finished when its "Done when" line is tr
 
 **Done when:** a third-person game with its own movement, menus and two levels is made only from scripts, and feels right with 100 ms of lag.
 
-- [ ] Movement written in scripts, which runs on the server and is predicted by the client
-- [ ] Cameras controlled by scripts, with third-person, first-person, top-down and side view included
-- [ ] Controls that each project defines itself
-- [ ] Messages between client and server scripts
-- [ ] Game UI: menus, health bars, inventories, with gamepad support
-- [ ] Let scripts look for what is in a direction or near a place
-- [ ] Hit detection that is fair to players with lag
-- [ ] Change levels while playing, and keep chosen data
-- [ ] Saved games, with versions so that old ones keep working
-- [ ] Play with several players from the editor
+- [x] Movement written in scripts, which runs on the server and is predicted by the client
+- [x] Cameras controlled by scripts, with third-person, first-person, top-down and side view included
+- [x] Controls that each project defines itself
+- [x] Messages between client and server scripts
+- [x] Game UI: menus, health bars, inventories, with gamepad support
+- [ ] Try the menus and movement with a real gamepad
+- [x] Let scripts look for what is in a direction or near a place
+- [x] Hit detection that is fair to players with lag
+- [x] Change levels while playing, and keep chosen data
+- [x] Saved games, with versions so that old ones keep working
+- [x] Play with several players from the editor
 
 ## Phase 9: Characters and effects (L)
 

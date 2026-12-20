@@ -58,6 +58,9 @@ impl Replicator {
             .records
             .iter()
             .any(|(entity, _)| !world.contains(entity));
+        if some_gone {
+            self.find_removed(world, tick, &mut changes);
+        }
         for (i, info) in self.components.iter().enumerate() {
             let since = if some_gone && mentions_entities(info.shape) {
                 0
@@ -150,6 +153,7 @@ impl Replicator {
         for &entity in &changes.gone {
             records.remove(entity);
         }
+        changes.changed.retain(|entity| world.contains(*entity));
     }
 
     fn write(&self, entity: Entity, known: u32, out: &mut Vec<u8>) {
@@ -198,9 +202,6 @@ struct Sent {
 
 impl PeerView {
     pub fn note(&mut self, changes: &Changes) {
-        for &entity in &changes.changed {
-            self.known.get_or_default(entity).pending = true;
-        }
         for &entity in &changes.gone {
             if self
                 .known
@@ -209,6 +210,9 @@ impl PeerView {
             {
                 self.gone.insert(entity, 0);
             }
+        }
+        for &entity in &changes.changed {
+            self.known.get_or_default(entity).pending = true;
         }
     }
 

@@ -20,6 +20,8 @@ A project is a folder with everything that belongs to a game:
 
 What you choose for a new project only fills in the settings. Change them with **Project → Settings**. Choices for 2D and for different looks will appear there when the engine supports them.
 
+The same window is where you add and remove the actions of the game, such as `dash` or `bag`, and choose their keys and gamepad buttons. [Scripts](scripting.md#controls) ask for them by name.
+
 ## Exporting
 
 **Project → Export** makes a folder that runs on its own. Give the whole folder to others. They need a graphics card that supports Vulkan.
@@ -38,6 +40,7 @@ The same works without a window: `cargo run -p editor -- my_game --export FOLDER
 - **Arrange them:** select an object and drag its arrows, rings or handles. In **Objects**, drag one object onto another to attach it, so that they move together.
 - **Change them:** **Properties** shows everything about the selected object. **Add component** gives it new abilities, such as a collider, a light or a script.
 - **Try it:** press **Play** (F5). This runs the real game, including its server and scripts. When you stop, the scene is as it was before.
+- **Try it together:** the menu beside **Play** opens a window for each of up to four players, and can pretend that everyone has lag.
 
 The small round icons are objects without a model, such as lights, sounds and zones. Green lines show the collider of the selected object.
 

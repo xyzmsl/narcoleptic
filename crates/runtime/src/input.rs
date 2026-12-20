@@ -15,6 +15,7 @@ pub struct Input {
     right_stick: Vec2,
     mouse_motion: Vec2,
     mouse_captured: bool,
+    pointer: Option<Vec2>,
     scroll: f32,
 }
 
@@ -91,40 +92,48 @@ impl Input {
         self.mouse_captured
     }
 
+    pub fn pointer(&self) -> Option<Vec2> {
+        self.pointer.filter(|_| !self.mouse_captured)
+    }
+
+    pub fn set_pointer(&mut self, pointer: Option<Vec2>) {
+        self.pointer = pointer;
+    }
+
     pub fn scroll(&self) -> f32 {
         self.scroll
     }
 
-    pub(crate) fn set_key(&mut self, key: KeyCode, down: bool) {
+    pub fn set_key(&mut self, key: KeyCode, down: bool) {
         self.keys.set(key, down);
     }
 
-    pub(crate) fn set_mouse_button(&mut self, button: MouseButton, down: bool) {
+    pub fn set_mouse_button(&mut self, button: MouseButton, down: bool) {
         self.mouse_buttons.set(button, down);
     }
 
-    pub(crate) fn set_pad_button(&mut self, button: PadButton, down: bool) {
+    pub fn set_pad_button(&mut self, button: PadButton, down: bool) {
         self.pad_buttons.set(button, down);
     }
 
-    pub(crate) fn set_sticks(&mut self, left: Vec2, right: Vec2) {
+    pub fn set_sticks(&mut self, left: Vec2, right: Vec2) {
         self.left_stick = left;
         self.right_stick = right;
     }
 
-    pub(crate) fn set_mouse_captured(&mut self, captured: bool) {
+    pub fn set_mouse_captured(&mut self, captured: bool) {
         self.mouse_captured = captured;
     }
 
-    pub(crate) fn add_motion(&mut self, motion: Vec2) {
+    pub fn add_motion(&mut self, motion: Vec2) {
         self.mouse_motion += motion;
     }
 
-    pub(crate) fn add_scroll(&mut self, steps: f32) {
+    pub fn add_scroll(&mut self, steps: f32) {
         self.scroll += steps;
     }
 
-    pub(crate) fn end_frame(&mut self) {
+    pub fn end_frame(&mut self) {
         self.keys.pressed.clear();
         self.mouse_buttons.pressed.clear();
         self.pad_buttons.pressed.clear();
@@ -132,7 +141,10 @@ impl Input {
         self.scroll = 0.0;
     }
 
-    pub(crate) fn release_all(&mut self) {
-        *self = Self::default();
+    pub fn release_all(&mut self) {
+        *self = Self {
+            pointer: self.pointer,
+            ..Self::default()
+        };
     }
 }

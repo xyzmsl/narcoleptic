@@ -95,6 +95,40 @@ impl Default for Camera {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Component)]
+pub struct PlayerCamera {
+    pub view: CameraView,
+    pub distance: f32,
+    pub offset: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub fov_y: f32,
+    pub crosshair: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Reflect)]
+pub enum CameraView {
+    FirstPerson,
+    #[default]
+    ThirdPerson,
+    TopDown,
+    Side,
+}
+
+impl Default for PlayerCamera {
+    fn default() -> Self {
+        Self {
+            view: CameraView::ThirdPerson,
+            distance: 3.5,
+            offset: Vec3::new(0.5, 0.1, 0.0),
+            yaw: 0.0,
+            pitch: -60.0,
+            fov_y: 0.9,
+            crosshair: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Component)]
 pub struct Environment {
     pub zenith: Vec3,
     pub horizon: Vec3,
@@ -187,6 +221,7 @@ pub fn register_components(registry: &mut Registry) {
     registry.register::<Sun>();
     registry.register::<PointLight>();
     registry.register::<Camera>();
+    registry.register::<PlayerCamera>();
     registry.register::<Environment>();
     registry.register::<SoundSource>();
     registry.register::<Music>();

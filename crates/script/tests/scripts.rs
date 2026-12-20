@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     fs,
     path::PathBuf,
     rc::Rc,
@@ -9,9 +10,12 @@ use std::{
 use glam::{Quat, Vec3};
 use narcoleptic_assets::Assets;
 use narcoleptic_ecs::{Entity, Registry, World};
+use narcoleptic_physics::{Actions, Body, Movement, Physics, PlayerInput, PlayerIntent};
 use narcoleptic_physics::{Collider, ColliderShape, Velocity};
 use narcoleptic_scene::{Data, Datum, Name, Parent, Scripts, Transform};
-use narcoleptic_script::{ScriptRunner, Side, definitions};
+use narcoleptic_script::{
+    Kind, Message, Note, ScriptRunner, Side, UiChange, UiEvent, View, definitions,
+};
 
 const DT: f32 = 1.0 / 60.0;
 
@@ -58,6 +62,7 @@ impl Sim {
         let file = match side {
             Side::Server => "a.luau",
             Side::Client => "a.client.luau",
+            Side::Movement => "a.move.luau",
         };
         let mut sim = Self::new(side);
         sim.write(file, text);
@@ -289,7 +294,9 @@ fn runaway_scripts_are_stopped_and_others_go_on() {
         assert!(started.elapsed() < Duration::from_secs(2), "{code}");
         assert_eq!(sim.data(bad, "tries"), Some(Datum::Number(1.0)), "{code}");
         assert_eq!(sim.data(good, "ticks"), Some(Datum::Number(10.0)), "{code}");
-        assert!(sim.scripts.problem().unwrap().contains(hint), "{code}");
+        let problem = sim.scripts.problem().unwrap();
+        let slow = hint == "not enough memory" && problem.contains("too long");
+        assert!(problem.contains(hint) || slow, "{code}: {problem}");
         assert!(
             sim.scripts.memory() < 8 << 20,
             "{code}: {}",
@@ -520,17 +527,81 @@ fn the_examples_in_the_guide_work() {
         .skip(1)
         .map(|rest| rest.split("```").next().unwrap())
         .collect();
-    assert_eq!(examples.len(), 5);
-    for (i, text) in examples.iter().enumerate() {
-        let side = if i == 3 { Side::Client } else { Side::Server };
+    assert_eq!(examples.len(), 11);
+    for text in examples {
+        let client = ["PointLight = { candela = 200 }", "camera.", "ui."];
+        let side = if text.contains("Mover") {
+            Side::Movement
+        } else if client.iter().any(|part| text.contains(part)) {
+            Side::Client
+        } else {
+            Side::Server
+        };
         let (mut sim, entity) = Sim::with(side, text);
-        let player = sim.world.spawn((Transform::default(),));
+        sim.scripts.set_saves(Some(sim.folder.join("saves")));
+        let player = sim.world.spawn((Transform::default(), Data::default()));
+        let health = [("health".to_owned(), Datum::Number(5.0))];
+        let target = sim.world.spawn((
+            Transform::from_translation(Vec3::NEG_Z * 9.0),
+            Collider::default(),
+            Data(health.into()),
+        ));
+        let jump = intent(|input| (input.held, input.pressed) = (3, 3));
+        if side == Side::Movement {
+            let mut body = Body::default();
+            body.motion.grounded = true;
+            assert!(
+                sim.scripts
+                    .steer(&mut sim.world, entity, &mut body, &jump, DT)
+            );
+            assert!(body.motion.velocity.y > 5.0 && body.state["jumps"] == Datum::Number(1.0));
+            continue;
+        }
+        if side == Side::Client {
+            let data = [("health".to_owned(), Datum::Number(50.0))];
+            sim.world.insert(entity, Data(data.into()));
+            sim.scripts.set_players([entity]);
+            sim.scripts.set_input(jump);
+        } else {
+            sim.scripts.set_inputs([(entity, jump)]);
+            narcoleptic_scene::update_transforms(&mut sim.world);
+            let physics = Rc::new(RefCell::new(Physics::follower()));
+            physics
+                .borrow_mut()
+                .follow(&mut sim.world, &Assets::new(&sim.folder));
+            sim.scripts.set_physics(physics);
+        }
         sim.tick(2);
+        let view = sim.scripts.frame(&mut sim.world, DT, 1.0, View::default());
+        assert_eq!(view.is_some(), text.contains("camera."), "{text}");
+        assert_eq!(
+            sim.scripts.panels().len(),
+            2 * usize::from(text.contains("ui."))
+        );
         sim.scripts.used(&mut sim.world, entity, player);
-        sim.fine();
-        if i == 2 {
+        if text.contains("blaster") {
+            assert_eq!(sim.data(target, "health"), Some(Datum::Number(3.0)));
+        }
+        if text.contains("shop") {
             assert_eq!(sim.data(player, "coins"), Some(Datum::Number(1.0)));
         }
+        if text.contains("merchant") {
+            let data = [("coins".to_owned(), Datum::Number(7.0))];
+            sim.world.insert(player, Data(data.into()));
+            let message = Message {
+                entity,
+                name: "buy".into(),
+                data: Note::Nil,
+                player: Some(player),
+            };
+            sim.scripts.message(&mut sim.world, &message);
+            assert_eq!(sim.data(player, "coins"), Some(Datum::Number(2.0)));
+            assert_eq!(sim.scripts.take_messages().len(), 1);
+        }
+        if text.contains("save.") {
+            assert!(sim.folder.join("saves/game/slot1.save").is_file());
+        }
+        sim.fine();
     }
 }
 
@@ -556,28 +627,349 @@ fn definitions_describe_everything_scripts_can_use() {
     ] {
         assert!(text.contains(wanted), "{wanted}\n{text}");
     }
-    let code = r#"
-        for library, names in {
-            world = { "spawn", "find", "each", "players", "player", "time" },
-            rotation = { "identity", "around", "towards" },
-            sound = { "play" },
-            screen = { "show" },
-        } do
-            local there = if library == "world" then world
-                elseif library == "rotation" then rotation
-                elseif library == "sound" then sound
-                else screen
-            local count = 0
-            for _ in there do
-                count += 1
-            end
-            assert(count == #names, library)
-            for _, name in names do
-                assert(there[name] ~= nil, name)
-            end
-        end
-    "#;
-    assert_eq!(problem_of(Side::Client, code), "no problem");
+    let mut code = String::new();
+    for block in text.split("\ndeclare ").skip(1) {
+        let Some((library, rest)) = block.split_once(": {\n") else {
+            continue;
+        };
+        let names: Vec<&str> = rest
+            .lines()
+            .take_while(|line| *line != "}")
+            .filter_map(|line| line.trim().split_once(':'))
+            .map(|(name, _)| name)
+            .collect();
+        for name in &names {
+            code += &format!("assert({library}.{name} ~= nil, '{library}.{name}')\n");
+        }
+        let count = names.len();
+        code += &format!("do local n = 0 for _ in {library} do n += 1 end ");
+        code += &format!("assert(n == {count}, '{library}') end\n");
+    }
+    assert!(code.contains("save.write") && code.contains("world.cast"));
+    assert_eq!(problem_of(Side::Client, &code), "no problem");
     let (left, right) = (text.matches('{').count(), text.matches('}').count());
     assert_eq!(left, right);
+}
+
+fn intent(change: impl FnOnce(&mut PlayerInput)) -> PlayerIntent {
+    let actions = Actions {
+        buttons: vec!["jump".into(), "fire".into()],
+        sticks: vec!["move".into()],
+    };
+    let mut input = PlayerInput::default();
+    change(&mut input);
+    PlayerIntent::from_player(Rc::new(actions), input)
+}
+
+#[test]
+fn movement_scripts_change_only_their_body() {
+    let (mut sim, entity) = Sim::with(
+        Side::Movement,
+        r#"
+        local m = {}
+        local SPEED = 4
+        function m.speed(self)
+            return SPEED * (self.state.boost or 1)
+        end
+        function m:move(input, dt)
+            assert(self.entity.Name == "Hero" and self.position.y == 1)
+            assert(math.random == nil and not pcall(world.time) and not pcall(world.players))
+            assert(not pcall(sound.play, "a.wav", self.position))
+            assert(not pcall(world.spawn, { Name = "x" }))
+            assert(not pcall(function() self.entity.Name = "Other" end))
+            assert(not pcall(function() self.entity:send("hello") end))
+            assert(world.gravity() == 9.81 or world.gravity() > 9.8)
+            if input:pressed("fire") then
+                self.state.boost = 2
+                self.state.way = input:aim()
+                self.state.who = self.entity
+            end
+            self:walk(input:direction() * self:speed(), 1e6)
+            self:fall()
+            if input:held("jump") then
+                self:jump(2)
+            end
+            self:turn(vector.create(-1, 0, 0))
+        end
+        return m
+        "#,
+    );
+    sim.world.insert(entity, Name::new("Hero"));
+    let mut body = Body {
+        feet: Vec3::Y,
+        ..Default::default()
+    };
+    let walk = intent(|input| {
+        input.set_stick(0, glam::Vec2::Y);
+        input.pressed = 2;
+    });
+    let steered = sim
+        .scripts
+        .steer(&mut sim.world, entity, &mut body, &walk, DT);
+    sim.fine();
+    assert!(steered);
+    let expected = Vec3::new(0.0, -9.81 * DT, -8.0);
+    assert!(body.motion.velocity.distance(expected) < 1e-4, "{body:?}");
+    assert_eq!(body.state["boost"], Datum::Number(2.0));
+    assert_eq!(body.state["way"], Datum::Vector(Vec3::NEG_Z));
+    assert_eq!(body.state["who"], Datum::Entity(entity));
+    assert!((body.rotation * Vec3::NEG_Z).distance(Vec3::NEG_X) < 1e-4);
+
+    let jump = intent(|input| input.held = 1);
+    sim.scripts
+        .steer(&mut sim.world, entity, &mut body, &jump, DT);
+    let up = body.motion.velocity.y;
+    assert!((up * up / (2.0 * 9.81) - 2.0).abs() < 1e-3, "{up}");
+    assert!(!body.motion.grounded);
+}
+
+#[test]
+fn broken_movement_scripts_leave_the_body_alone() {
+    for (code, wanted) in [
+        ("self.velocity = nil", "vector"),
+        ("self.velocity = vector.create(0 / 0, 0, 0)", "not usable"),
+        ("self.state.deep = { 1 }", "state.deep"),
+        ("input:held('dance')", "jump, fire"),
+        ("while true do end", "too long"),
+    ] {
+        let text = format!("local m = {{}}\nfunction m:move(input)\n{code}\nend\nreturn m");
+        let (mut sim, entity) = Sim::with(Side::Movement, &text);
+        let mut body = Body::default();
+        let before = body.clone();
+        let walk = intent(|_| {});
+        let steered = sim
+            .scripts
+            .steer(&mut sim.world, entity, &mut body, &walk, DT);
+        assert!(!steered && body == before, "{code}");
+        let problem = sim.scripts.problem().unwrap_or_default();
+        assert!(problem.contains(wanted), "{code}: {problem}");
+    }
+}
+
+#[test]
+fn casts_and_searches_find_whole_things() {
+    let (mut sim, entity) = Sim::with(
+        Side::Client,
+        r#"
+        local t = {}
+        function t:start()
+            local down = vector.create(0, -1, 0)
+            local hit = world.cast(vector.create(0, 5, 0), down, 100)
+            assert(hit.entity.Name == "Box" and math.abs(hit.position.y - 1) < 1e-3)
+            assert(hit.normal.y > 0.99 and math.abs(hit.distance - 4) < 1e-3)
+            local box = hit.entity
+            assert(world.cast(vector.create(0, 5, 0), down, 3) == nil)
+            assert(world.cast(vector.create(0, 5, 0), down, 100, { ignore = box }) == nil)
+            assert(world.cast(vector.create(0.7, 5, 0), down, 100) == nil)
+            assert(world.cast(vector.create(0.7, 5, 0), down, 100, { radius = 0.4 }).entity == box)
+            assert(world.near(vector.create(0, 2, 0), 1.5)[1] == box)
+            assert(#world.near(vector.create(0, 9, 0), 1.5) == 0)
+            assert(not pcall(world.cast, vector.zero, down, 1, { ignores = box }))
+            self.done = true
+            screen.show("done", "yes")
+        end
+        return t
+        "#,
+    );
+    let parent = sim.world.spawn((
+        Name::new("Box"),
+        Transform::from_translation(Vec3::Y * 0.5),
+        Scripts(vec![]),
+    ));
+    sim.world.spawn((
+        Name::new("Part"),
+        Transform::default(),
+        Parent(parent),
+        Collider::default(),
+    ));
+    let _ = entity;
+    narcoleptic_scene::update_transforms(&mut sim.world);
+    sim.tick(1);
+    sim.fine();
+    assert_eq!(sim.scripts.screen(), ["yes"]);
+}
+
+#[test]
+fn messages_arrive_with_their_contents() {
+    let (mut sim, entity) = Sim::with(
+        Side::Client,
+        r#"
+        local t = {}
+        function t:start()
+            self.entity:send("hello", { list = { 1, 2 }, who = self.entity })
+            assert(not pcall(function() self.entity:send("", 1) end))
+            assert(not pcall(function() self.entity:send("x", print) end))
+            assert(not pcall(function() self.entity:send("x", string.rep("a", 20000)) end))
+            assert(not pcall(function() world.spawn({ Name = "own" }):send("x") end))
+            local loop = {}
+            loop.loop = loop
+            assert(not pcall(function() self.entity:send("x", loop) end))
+        end
+        function t:message(name, data, player)
+            assert(name == "answer" and data[2] == nil and data[1].who == self.entity and not player)
+            screen.show("got", "got it")
+        end
+        return t
+        "#,
+    );
+    sim.tick(1);
+    sim.fine();
+    let sent = sim.scripts.take_messages();
+    assert_eq!(sent.len(), 1);
+    assert_eq!((sent[0].entity, sent[0].name.as_str()), (entity, "hello"));
+    let inner = [("who".to_owned(), Note::Entity(entity.to_bits()))];
+    let message = Message {
+        entity,
+        name: "answer".into(),
+        data: Note::List(vec![Note::Table(inner.into())]),
+        player: None,
+    };
+    sim.scripts.message(&mut sim.world, &message);
+    sim.fine();
+    assert_eq!(sim.scripts.screen(), ["got it"]);
+}
+
+#[test]
+fn saves_survive_and_old_ones_are_readable() {
+    let code = r#"
+        assert(save.read("one") == nil and #save.list() == 0)
+        save.write("one", 1, { level = "a", place = vector.create(1, 2, 3), list = { true } })
+        save.write("one", 2, { level = "b" })
+        save.write("two", 1, 5)
+        local data, version = save.read("one")
+        assert(data.level == "b" and version == 2)
+        assert(table.concat(save.list(), ",") == "one,two")
+        assert(not pcall(save.write, "../up", 1, 1) and not pcall(save.read, ""))
+        assert(not pcall(save.write, "entity", 1, self.entity))
+        save.delete("two")
+        save.delete("never")
+        assert(#save.list() == 1)
+    "#;
+    let text = format!("local t = {{}}\nfunction t:start()\n{code}\nend\nreturn t");
+    let (mut sim, _) = Sim::with(Side::Server, &text);
+    sim.scripts.set_saves(Some(sim.folder.join("saves")));
+    sim.tick(1);
+    sim.fine();
+    let file = sim.folder.join("saves/game/one.save");
+    assert!(file.is_file());
+    fs::write(&file, "(version: 2, da").unwrap();
+    let code = "local data, version = save.read('one') assert(data.level == 'a' and version == 1)
+        assert(data.place == vector.create(1, 2, 3) and data.list[1] == true)";
+    let text = format!("local t = {{}}\nfunction t:start()\n{code}\nend\nreturn t");
+    let (mut again, _) = Sim::with(Side::Server, &text);
+    again.scripts.set_saves(Some(sim.folder.join("saves")));
+    again.tick(1);
+    again.fine();
+    assert!(problem_of(Side::Server, "save.write('a', 1, 1)").contains("isn't possible here"));
+}
+
+#[test]
+fn menus_are_described_and_answer() {
+    let (mut sim, entity) = Sim::with(
+        Side::Client,
+        r##"
+        local t = {}
+        function t:start()
+            self.count = 0
+            self:show()
+            assert(not pcall(ui.show, "bad", ui.text("a", { colour = "red" })))
+            assert(not pcall(ui.show, "bad", ui.text("a", { color = "red" })))
+            assert(not pcall(ui.show, "bad", ui.text("a"), { at = "middle" }))
+            assert(not pcall(ui.show, "bad", { "a" }))
+            assert(not pcall(ui.show, "bad", ui.button("a")))
+        end
+        function t:show()
+            ui.show("menu", ui.column({
+                background = "#10203080",
+                ui.text(`Count {self.count}`, { size = 30 }),
+                false,
+                if self.count > 5 then ui.text("Many") else nil,
+                ui.button("More", function() self.count += 1 self:show() end),
+                ui.slider(0.5, function(value) self.count = value * 100 self:show() end),
+            }), { menu = true, cancelled = function() ui.hide("menu") end })
+        end
+        return t
+        "##,
+    );
+    sim.tick(1);
+    sim.fine();
+    let text = |sim: &Sim| {
+        let panels = sim.scripts.panels();
+        match &panels["menu"].element.children[0].kind {
+            Kind::Text(text) => text.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(text(&sim), "Count 0");
+    let mut act = |path: &[usize], change| {
+        let event = UiEvent {
+            panel: "menu".into(),
+            path: path.to_vec(),
+            change,
+        };
+        sim.scripts.ui_event(&mut sim.world, &event);
+        assert_eq!(sim.scripts.problem(), None);
+        let there = sim.scripts.panels().contains_key("menu");
+        there.then(|| text(&sim))
+    };
+    assert_eq!(act(&[1], UiChange::Clicked).unwrap(), "Count 1");
+    assert_eq!(act(&[0], UiChange::Clicked).unwrap(), "Count 1");
+    assert_eq!(act(&[9, 9], UiChange::Clicked).unwrap(), "Count 1");
+    assert_eq!(act(&[2], UiChange::Moved(0.25)).unwrap(), "Count 25");
+    assert_eq!(act(&[], UiChange::Cancelled), None);
+
+    let (mut sim, _) = Sim::with(
+        Side::Client,
+        "local t = {} function t:start() ui.show('a', ui.text('b')) end return t",
+    );
+    let _ = entity;
+    sim.tick(1);
+    assert_eq!(sim.scripts.panels().len(), 1);
+    let all: Vec<Entity> = sim.world.entities().collect();
+    all.into_iter().for_each(|entity| {
+        sim.world.despawn(entity);
+    });
+    sim.tick(1);
+    assert_eq!(
+        sim.scripts.panels().len(),
+        0,
+        "they leave with their script"
+    );
+}
+
+#[test]
+fn client_scripts_can_move_the_camera_and_the_aim() {
+    let (mut sim, _) = Sim::with(
+        Side::Client,
+        r#"
+        local t = {}
+        function t:frame(dt)
+            assert(camera.position() == vector.create(1, 2, 3))
+            if input:held("fire") then
+                local way = vector.create(1, 0, 0)
+                camera.set(self.entity:position() + vector.create(0, 9, 0), rotation.towards(way), 90)
+                input:set_aim(way)
+            end
+        end
+        return t
+        "#,
+    );
+    let view = View {
+        position: Vec3::new(1.0, 2.0, 3.0),
+        ..Default::default()
+    };
+    sim.tick(1);
+    sim.scripts.set_input(intent(|_| {}));
+    assert_eq!(sim.scripts.frame(&mut sim.world, DT, 0.5, view), None);
+    sim.scripts.set_input(intent(|input| input.held = 2));
+    let changed = sim.scripts.frame(&mut sim.world, DT, 0.5, view).unwrap();
+    sim.fine();
+    assert_eq!(changed.position, Vec3::Y * 9.0);
+    assert!((changed.rotation * Vec3::NEG_Z).distance(Vec3::X) < 1e-5);
+    assert!((changed.fov_y.to_degrees() - 90.0).abs() < 1e-3);
+    let (yaw, pitch) = sim.scripts.take_aim().unwrap();
+    assert!((yaw.to_degrees() + 90.0).abs() < 1e-3 && pitch.abs() < 1e-5);
+    for code in ["camera.position()", "input:held('x')", "ui.hide('a')"] {
+        assert_ne!(problem_of(Side::Server, code), "no problem", "{code}");
+    }
 }

@@ -777,6 +777,7 @@ dependencies = [
  "log",
  "narcoleptic-assets",
  "narcoleptic-ecs",
+ "narcoleptic-net",
  "narcoleptic-physics",
  "narcoleptic-project",
  "narcoleptic-runtime",
@@ -1983,6 +1984,7 @@ dependencies = [
  "crc32fast",
  "glam 0.34.3",
  "gltf",
+ "image",
  "log",
  "postcard",
  "serde",
@@ -2058,6 +2060,7 @@ dependencies = [
  "narcoleptic-ecs",
  "narcoleptic-scene",
  "rapier3d",
+ "serde",
 ]
 
 [[package]]
@@ -2131,6 +2134,8 @@ dependencies = [
  "narcoleptic-ecs",
  "narcoleptic-physics",
  "narcoleptic-scene",
+ "ron",
+ "serde",
 ]
 
 [[package]]
@@ -3557,6 +3562,7 @@ dependencies = [
  "narcoleptic-project",
  "narcoleptic-scene",
  "narcoleptic-script",
+ "postcard",
  "serde",
 ]
 

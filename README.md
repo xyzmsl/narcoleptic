@@ -1,6 +1,6 @@
 # Narcoleptic
 
-Narcoleptic is a 3D game engine written in Rust. It has a level editor, physics, sound, multiplayer and Luau scripts, and uses models from Blender. See the [editor guide](docs/editor.md), the [scripting guide](docs/scripting.md), the [plan](docs/plan.md) and the [roadmap](docs/roadmap.md).
+Narcoleptic is a 3D game engine written in Rust. It has a level editor, physics, sound, multiplayer, game menus and Luau scripts, and uses models from Blender. See the [editor guide](docs/editor.md), the [scripting guide](docs/scripting.md), the [plan](docs/plan.md) and the [roadmap](docs/roadmap.md).
 
 ```sh
 cargo run                                      # run the demo
@@ -46,7 +46,7 @@ cargo run -- --connect 192.168.1.20       # join either of them
 
 ## Making a game
 
-Start the [editor](docs/editor.md) and create a project. It can also export the game as a folder that runs on its own, for Linux and Windows.
+Start the [editor](docs/editor.md) and create a project. You can start from an empty level or from a small game, seen from any side. It can also export the game as a folder that runs on its own, for Linux and Windows.
 
 To use your own models, export them from Blender as glTF 2.0 (`.glb`) into the folder of the project, and drag them into the view. Turn on **Punctual Lights** and **Cameras** in the export to include those. Sun and point lights are supported.
 

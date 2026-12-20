@@ -1,16 +1,18 @@
 use std::{
     collections::{BTreeMap, VecDeque},
+    rc::Rc,
     time::Duration,
 };
 
 use narcoleptic_ecs::{Entity, Registry, World};
+use narcoleptic_physics::{Actions, PlayerInput};
 use serde::Serialize;
 
 use crate::{
-    Connection, Listener, Packet, PlayerInput, Status,
+    Connection, Listener, Packet, Status,
     protocol::{
-        Header, Inputs, MAX_DATAGRAM, PROTOCOL, Received, Rules, ToClient, ToServer, fingerprint,
-        replicated,
+        Header, Inputs, LONGEST_MESSAGE, MAX_DATAGRAM, PROTOCOL, Received, Rules, ToClient,
+        ToServer, fingerprint, replicated,
     },
     replicator::{PeerView, Replicator},
     snapshot::put,
@@ -20,6 +22,7 @@ const GREETING_TIME: Duration = Duration::from_secs(10);
 const MOST_PACKETS_PER_TICK: usize = 64;
 const MOST_WAITING_INPUTS: usize = 20;
 const LONGEST_WAIT: u32 = 15;
+const MOST_MESSAGES: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PeerId(pub u32);
@@ -62,6 +65,8 @@ struct Peer {
     used_input: u32,
     late: u32,
     player: Option<Entity>,
+    actions: Rc<Actions>,
+    messages: Vec<Vec<u8>>,
 }
 
 impl Server {
@@ -150,20 +155,24 @@ impl Server {
                 }
                 continue;
             };
-            let hello = match &packet {
+            let mut hello = match &packet {
                 Packet::Reliable(bytes) => postcard::from_bytes(bytes).ok(),
                 Packet::Unreliable(_) => None,
             };
-            let problem = match hello {
+            let problem = match &hello {
                 None => Some("received something invalid"),
                 Some(ToServer::Hello {
                     protocol,
                     components,
                     ..
-                }) if protocol != PROTOCOL || components != self.components => {
+                }) if *protocol != PROTOCOL || *components != self.components => {
                     Some("this server runs a different version of the engine")
                 }
-                Some(ToServer::Hello { game, .. }) if game != self.game => {
+                Some(ToServer::Message(_)) => Some("received something invalid"),
+                Some(ToServer::Hello { actions, .. }) if !actions.is_valid() => {
+                    Some("received something invalid")
+                }
+                Some(ToServer::Hello { game, .. }) if *game != self.game => {
                     Some("this server runs a different game")
                 }
                 Some(_) if self.peers.len() >= self.most_peers => Some("the server is full"),
@@ -175,7 +184,11 @@ impl Server {
             }
             let id = PeerId(self.next_peer);
             self.next_peer += 1;
-            self.peers.insert(id, Peer::new(guest.connection));
+            let actions = match hello.take() {
+                Some(ToServer::Hello { actions, .. }) => actions,
+                _ => Actions::default(),
+            };
+            self.peers.insert(id, Peer::new(guest.connection, actions));
             events.push(PeerEvent::Joined(id));
         }
         self.greeting = waiting;
@@ -186,6 +199,30 @@ impl Server {
             peer.player = player;
             let entity = player.unwrap_or(Entity::NONE).to_bits();
             peer.send_reliable(&ToClient::Control { entity });
+        }
+    }
+
+    pub fn actions(&self, id: PeerId) -> Rc<Actions> {
+        let peer = self.peers.get(&id);
+        peer.map(|peer| peer.actions.clone()).unwrap_or_default()
+    }
+
+    pub fn take_messages(&mut self) -> Vec<(PeerId, Vec<u8>)> {
+        let mut messages = Vec::new();
+        for (&id, peer) in &mut self.peers {
+            messages.extend(peer.messages.drain(..).map(|message| (id, message)));
+        }
+        messages
+    }
+
+    pub fn send_event(&mut self, id: PeerId, event: &impl Serialize) {
+        let mut data = Vec::new();
+        put(&mut data, event);
+        if let Some(peer) = self.peers.get_mut(&id) {
+            peer.send_reliable(&ToClient::Event {
+                tick: self.tick + 1,
+                data,
+            });
         }
     }
 
@@ -245,7 +282,7 @@ impl Server {
 }
 
 impl Peer {
-    fn new(connection: Box<dyn Connection>) -> Self {
+    fn new(connection: Box<dyn Connection>, actions: Actions) -> Self {
         Self {
             connection,
             view: PeerView::default(),
@@ -254,6 +291,8 @@ impl Peer {
             used_input: 0,
             late: 0,
             player: None,
+            actions: Rc::new(actions),
+            messages: Vec::new(),
         }
     }
 
@@ -264,8 +303,18 @@ impl Peer {
     }
 
     fn handle(&mut self, packet: Packet, replicator: &Replicator, tick: u32) -> bool {
-        let Packet::Unreliable(bytes) = packet else {
-            return false;
+        let bytes = match packet {
+            Packet::Unreliable(bytes) => bytes,
+            Packet::Reliable(bytes) => {
+                let Ok(ToServer::Message(message)) = postcard::from_bytes(&bytes) else {
+                    return false;
+                };
+                let fits = message.len() <= LONGEST_MESSAGE && self.messages.len() < MOST_MESSAGES;
+                if fits {
+                    self.messages.push(message);
+                }
+                return fits;
+            }
         };
         let Ok(message) = postcard::from_bytes::<Inputs>(&bytes) else {
             return false;
@@ -309,12 +358,13 @@ impl Peer {
     }
 }
 
-pub(crate) fn greeting(registry: &Registry, game: u32) -> Packet {
+pub(crate) fn greeting(components: u32, game: u32, actions: Actions) -> Packet {
     let mut bytes = Vec::new();
     let hello = ToServer::Hello {
         protocol: PROTOCOL,
-        components: fingerprint(&replicated(registry)),
+        components,
         game,
+        actions,
     };
     put(&mut bytes, &hello);
     Packet::Reliable(bytes)

@@ -5,6 +5,7 @@ use std::{
 
 use narcoleptic_assets::{Assets, SHAPES};
 use narcoleptic_runtime::egui::{self, Ui};
+use narcoleptic_script::Side;
 
 const REFRESH: Duration = Duration::from_secs(1);
 
@@ -170,10 +171,14 @@ pub fn scene_file(name: &str) -> Option<String> {
     named(name, ".scene.ron")
 }
 
-pub fn script_file(name: &str, client: bool) -> Option<String> {
+pub fn script_file(name: &str, side: Side) -> Option<String> {
     let name = name.trim().trim_end_matches(".luau");
-    let name = name.trim_end_matches(".client");
-    let ending = if client { ".client.luau" } else { ".luau" };
+    let name = name.trim_end_matches(".client").trim_end_matches(".move");
+    let ending = match side {
+        Side::Server => ".luau",
+        Side::Client => ".client.luau",
+        Side::Movement => ".move.luau",
+    };
     Some(format!("scripts/{}", named(name, ending)?))
 }
 

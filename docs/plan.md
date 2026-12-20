@@ -48,6 +48,8 @@ All of this is in `crates/net`.
 - **Replication:** every registered component is copied to all clients, unless it is registered with `.server_only()`. Each tick the server compares what changed, field by field, and sends each client whatever it hasn't confirmed yet. A lost packet needs no special treatment, because the next one contains the newest values.
 - **Two worlds on the client:** one is an exact copy of the newest state, and is used for prediction. The other is what you see. It runs a few ticks behind, so that movement stays smooth when packets are late or lost. That delay adapts to the connection, and is zero in single player.
 - **Prediction:** your own character moves immediately. Every answer from the server restarts from its state and repeats the inputs it hasn't seen yet. In the open, the result is exactly the same as on the server. When pushing crates it differs by a few centimetres, which is faded out.
+- **Changing levels:** every level has a number. Whatever still belongs to an older one is ignored, so nothing gets mixed up.
+- **Fair shots:** the server remembers where moving things were in the last 40 ticks. A script can search the world as a player saw it. Only positions are kept, so this is cheap.
 - **Clocks:** each tick uses exactly one input. Clients run up to 5% faster or slower to keep one input waiting on the server. If an input is late, the character waits for up to 15 ticks.
 - **Security:** connections are encrypted. A server creates its own certificate, and clients remember it on the first visit and refuse a different one later. The server checks everything clients send. There are no accounts or passwords yet.
 
@@ -58,6 +60,8 @@ All of this is in `crates/net`.
 - **One environment per side:** the server and each client have their own Luau environment, and the file name decides where a script runs. Every file gets its own global variables.
 - **Access to components:** scripts use the same descriptions as scene files, so a new component is available without extra code. The world is handed to the scripts while they run, so no unsafe code is needed.
 - **Callbacks instead of long-running scripts:** a script returns a table of functions. That makes reloading simple, because only the functions are replaced.
+- **Movement:** scripts ending in `.move.luau` get their own environment on the server and on each client. Everything they remember is part of the replicated state, so the client can go back and repeat ticks. The rest of the world is read-only for them.
+- **User interface:** scripts describe what to show, and the engine lays it out and draws it. There is no separate format to learn, and nothing to keep in step by hand.
 - **Trust:** scripts can't reach files, the network or other programs. A watchdog thread stops scripts that run too long, and normal scripts don't pay for it. Numbers that would break physics, such as infinity, are refused.
 - **Using things:** the client sends where the player looks and whether they press E. The server decides what that is, and tells the client through the `LooksAt` component, so both always agree.
 - **Cost:** 1000 scripts that each change something in every tick take 3 to 6 ms per tick in the development build.

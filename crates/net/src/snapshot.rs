@@ -68,7 +68,7 @@ pub fn fields(shape: &'static Shape) -> Option<&'static [Field]> {
 pub fn mentions_entities(shape: &Shape) -> bool {
     match shape {
         Shape::Entity => true,
-        Shape::Option(inner) | Shape::List(inner) => mentions_entities(inner),
+        Shape::Option(inner) | Shape::List(inner) | Shape::Map(inner) => mentions_entities(inner),
         Shape::Struct { fields, .. } => fields.iter().any(|field| mentions_entities(field.shape)),
         Shape::Enum { variants, .. } => variants
             .iter()
@@ -157,6 +157,7 @@ pub fn read_update(reader: &mut Reader, components: &[ComponentInfo]) -> Result<
 #[derive(Default)]
 pub struct Links {
     known: HashMap<u64, Entity>,
+    back: HashMap<Entity, u64>,
     gone: HashSet<u64>,
 }
 
@@ -165,16 +166,26 @@ impl Links {
         self.known.get(&remote).copied()
     }
 
+    pub fn remote(&self, local: Entity) -> Option<u64> {
+        self.back.get(&local).copied()
+    }
+
     pub fn get_or_spawn(&mut self, world: &mut World, remote: u64) -> Entity {
         if remote == Entity::NONE.to_bits() || self.gone.contains(&remote) {
             return Entity::NONE;
         }
-        *self.known.entry(remote).or_insert_with(|| world.spawn(()))
+        let back = &mut self.back;
+        *self.known.entry(remote).or_insert_with(|| {
+            let entity = world.spawn(());
+            back.insert(entity, remote);
+            entity
+        })
     }
 
     pub fn despawn(&mut self, world: &mut World, remote: u64) {
         self.gone.insert(remote);
         if let Some(entity) = self.known.remove(&remote) {
+            self.back.remove(&entity);
             world.despawn(entity);
         }
     }

@@ -14,7 +14,8 @@ mod transport;
 
 pub use client::{Client, Stats};
 pub use local::local_pair;
-pub use protocol::{PlayerInput, Rules};
+pub use narcoleptic_physics::{Actions, PlayerInput};
+pub use protocol::{LONGEST_MESSAGE, Rules};
 pub use quic::{DEFAULT_PORT, Identity, KnownServers, QuicConnection, QuicListener};
 pub use server::{NextInput, PeerEvent, PeerId, Server};
 pub use simulated::{Conditions, Simulated};

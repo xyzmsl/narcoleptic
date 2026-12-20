@@ -1,5 +1,8 @@
-use glam::Vec3;
-use narcoleptic_ecs::Component;
+use std::collections::BTreeMap;
+
+use glam::{Quat, Vec3};
+use narcoleptic_ecs::{Component, Entity, Reflect, World};
+use narcoleptic_scene::{Datum, Transform};
 use rapier3d::{
     control::{CharacterAutostep, CharacterLength, KinematicCharacterController},
     math::Pose,
@@ -8,10 +11,14 @@ use rapier3d::{
     prelude::{PhysicsWorld, RigidBodyHandle, SharedShape},
 };
 
-use crate::math::{from_rapier, to_rapier};
+use crate::{
+    input::PlayerIntent,
+    math::{from_rapier, to_rapier},
+};
 
 const GAP: f32 = 0.02;
 const EYES_BELOW_TOP: f32 = 0.12;
+const TURNS_PER_SECOND: f32 = 2.0;
 
 #[derive(Debug, Clone, PartialEq, Component)]
 pub struct Character {
@@ -25,6 +32,14 @@ pub struct Character {
     pub step_height: f32,
     pub max_slope: f32,
     pub mass: f32,
+    pub faces: Facing,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Reflect)]
+pub enum Facing {
+    #[default]
+    Aim,
+    Movement,
 }
 
 impl Default for Character {
@@ -40,6 +55,7 @@ impl Default for Character {
             step_height: 0.35,
             max_slope: 46.0,
             mass: 80.0,
+            faces: Facing::Aim,
         }
     }
 }
@@ -68,6 +84,72 @@ pub struct CharacterMotion {
     pub grounded: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Component)]
+pub struct CharacterState(pub BTreeMap<String, Datum>);
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Body {
+    pub feet: Vec3,
+    pub rotation: Quat,
+    pub motion: CharacterMotion,
+    pub state: BTreeMap<String, Datum>,
+}
+
+impl Body {
+    pub fn read(world: &World, character: Entity) -> Option<Self> {
+        let place = world.get::<Transform>(character)?;
+        let motion = world.get::<CharacterMotion>(character);
+        let state = world.get::<CharacterState>(character);
+        Some(Self {
+            feet: place.translation,
+            rotation: place.rotation,
+            motion: motion.map(|motion| *motion).unwrap_or_default(),
+            state: state.map(|state| state.0.clone()).unwrap_or_default(),
+        })
+    }
+
+    pub fn write(&self, world: &mut World, character: Entity) {
+        if let Some(mut place) = world.get_mut::<Transform>(character) {
+            place.translation = self.feet;
+            place.rotation = self.rotation;
+        }
+        if let Some(mut motion) = world.get_mut::<CharacterMotion>(character) {
+            *motion = self.motion;
+        }
+        let same = match world.get::<CharacterState>(character) {
+            Some(state) => state.0 == self.state,
+            None => self.state.is_empty(),
+        };
+        if !same {
+            world.insert(character, CharacterState(self.state.clone()));
+        }
+    }
+}
+
+pub trait Movement {
+    fn steer(
+        &mut self,
+        world: &mut World,
+        character: Entity,
+        body: &mut Body,
+        intent: &PlayerIntent,
+        dt: f32,
+    ) -> bool;
+}
+
+pub struct BuiltIn;
+
+impl Movement for BuiltIn {
+    fn steer(&mut self, _: &mut World, _: Entity, _: &mut Body, _: &PlayerIntent, _: f32) -> bool {
+        false
+    }
+}
+
+struct Slide {
+    moved: Vec3,
+    grounded: bool,
+}
+
 pub(crate) struct Walker {
     pub body: RigidBodyHandle,
     pub shape: SharedShape,
@@ -94,7 +176,23 @@ impl Walker {
         (settings.height * 0.5).max(settings.radius) + GAP
     }
 
-    pub fn step(
+    pub fn turn(&self, rotation: &mut Quat, input: &CharacterInput, aim: Option<f32>, dt: f32) {
+        match (self.settings.faces, aim) {
+            (Facing::Aim, Some(yaw)) => *rotation = Quat::from_rotation_y(yaw),
+            (Facing::Aim, None) => {}
+            (Facing::Movement, _) => {
+                let direction = input.direction.with_y(0.0);
+                if direction.length_squared() < 1e-4 {
+                    return;
+                }
+                let wanted = Quat::from_rotation_y((-direction.x).atan2(-direction.z));
+                let most = TURNS_PER_SECOND * std::f32::consts::TAU * dt;
+                *rotation = rotation.rotate_towards(wanted, most);
+            }
+        }
+    }
+
+    pub fn walk(
         &self,
         world: &mut PhysicsWorld,
         input: &CharacterInput,
@@ -129,6 +227,40 @@ impl Walker {
             (climb, rising - gravity * dt)
         };
 
+        let by = walking * dt + Vec3::Y * climb;
+        let slide = self.slide(world, by, climb <= 0.0, motion.grounded, dt);
+        let hit_ceiling = climb > 0.0 && slide.moved.y < climb * 0.5;
+        if hit_ceiling {
+            rising = 0.0;
+        }
+        motion.grounded = slide.grounded && rising <= 0.0;
+        motion.velocity = walking + Vec3::Y * if motion.grounded { 0.0 } else { rising };
+        slide.moved
+    }
+
+    pub fn glide(&self, world: &mut PhysicsWorld, motion: &mut CharacterMotion, dt: f32) -> Vec3 {
+        let by = motion.velocity * dt;
+        let snaps = motion.grounded && by.y <= 0.0;
+        let slide = self.slide(world, by, snaps, motion.grounded, dt);
+        if by.y > 0.0 && slide.moved.y < by.y * 0.5 {
+            motion.velocity.y = 0.0;
+        }
+        motion.grounded = slide.grounded && by.y <= 0.0;
+        if motion.grounded {
+            motion.velocity.y = 0.0;
+        }
+        slide.moved
+    }
+
+    fn slide(
+        &self,
+        world: &mut PhysicsWorld,
+        by: Vec3,
+        snaps: bool,
+        stood: bool,
+        dt: f32,
+    ) -> Slide {
+        let settings = &self.settings;
         let controller = KinematicCharacterController {
             offset: CharacterLength::Absolute(GAP),
             autostep: Some(CharacterAutostep {
@@ -138,8 +270,7 @@ impl Walker {
             }),
             max_slope_climb_angle: settings.max_slope.to_radians(),
             min_slope_slide_angle: settings.max_slope.to_radians(),
-            snap_to_ground: (climb <= 0.0)
-                .then_some(CharacterLength::Absolute(settings.step_height)),
+            snap_to_ground: snaps.then_some(CharacterLength::Absolute(settings.step_height)),
             ..Default::default()
         };
         let filter = QueryFilter::default()
@@ -162,12 +293,12 @@ impl Walker {
             )
             .translation;
         place.translation += pushed_out;
-        let carried = if motion.grounded {
+        let carried = if stood {
             self.carried(world, &place, filter)
         } else {
             Vec3::ZERO
         };
-        let desired = to_rapier(walking * dt + Vec3::Y * climb + carried);
+        let desired = to_rapier(by + carried);
         let mut collisions = Vec::new();
         let movement = controller.move_shape(
             dt,
@@ -191,14 +322,10 @@ impl Walker {
             &collisions,
         );
 
-        let moved = from_rapier(movement.translation);
-        let hit_ceiling = climb > 0.0 && moved.y < climb * 0.5;
-        if hit_ceiling {
-            rising = 0.0;
+        Slide {
+            moved: from_rapier(movement.translation) + from_rapier(pushed_out),
+            grounded: movement.grounded,
         }
-        motion.grounded = movement.grounded && rising <= 0.0;
-        motion.velocity = walking + Vec3::Y * if motion.grounded { 0.0 } else { rising };
-        moved + from_rapier(pushed_out)
     }
 
     fn carried(&self, world: &PhysicsWorld, place: &Pose, filter: QueryFilter) -> Vec3 {

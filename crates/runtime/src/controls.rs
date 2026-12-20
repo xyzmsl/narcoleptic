@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Input, KeyCode, MouseButton, input::PadButton};
 
+const LOOK: &str = "look";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Controls {
@@ -64,6 +66,15 @@ impl Controls {
         Ok(ron::ser::to_string_pretty(self, style)? + "\n")
     }
 
+    pub fn button_names(&self) -> Vec<String> {
+        self.buttons.keys().cloned().collect()
+    }
+
+    pub fn stick_names(&self) -> Vec<String> {
+        let names = self.sticks.keys().filter(|name| *name != LOOK);
+        names.cloned().collect()
+    }
+
     pub fn key_for(&self, action: &str) -> Option<String> {
         self.sources(&self.buttons, action)
             .iter()
@@ -114,7 +125,7 @@ impl Controls {
     }
 
     pub fn look(&self, input: &Input, dt: f32) -> Vec2 {
-        let mut turn = self.stick(input, "look") * self.stick_speed * dt;
+        let mut turn = self.stick(input, LOOK) * self.stick_speed * dt;
         if input.mouse_captured() {
             turn += input.mouse_motion() * Vec2::new(1.0, -1.0) * self.mouse_sensitivity;
         }

@@ -9,10 +9,10 @@ publish.workspace = true
 [dependencies]
 narcoleptic-assets.workspace = true
 narcoleptic-ecs.workspace = true
+narcoleptic-physics.workspace = true
 narcoleptic-scene.workspace = true
 glam.workspace = true
 log.workspace = true
 mlua.workspace = true
-
-[dev-dependencies]
-narcoleptic-physics.workspace = true
+ron.workspace = true
+serde.workspace = true

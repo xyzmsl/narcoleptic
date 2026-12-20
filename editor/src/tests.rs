@@ -9,11 +9,12 @@ use narcoleptic_assets::Assets;
 use narcoleptic_ecs::{Entity, Reflect, Value, World};
 use narcoleptic_project::{Opened, Project};
 use narcoleptic_runtime::{
-    Game, Input, TICK_RATE,
+    Game, Input, KeyCode, Mouse, MouseButton, TICK_RATE,
     egui::{self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, vec2},
     run_ticks,
 };
-use narcoleptic_scene::{Parent, Transform, spawn_scene, write_scene};
+use narcoleptic_scene::{CameraView, Parent, Transform, spawn_scene, write_scene};
+use player::{Line, Solo};
 use server::{GameServer, registry};
 
 use crate::{
@@ -340,7 +341,8 @@ impl<G: Game> Window<G> {
         self.time += 1.0 / 60.0;
         run_ticks(&mut self.editor, &mut self.world, 1);
         let dt = 1.0 / TICK_RATE as f32;
-        self.editor.update(&self.world, dt, &Input::default());
+        self.editor
+            .update(&mut self.world, dt, 1.0, &Input::default());
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))),
             time: Some(self.time),
@@ -479,7 +481,7 @@ fn a_level_can_be_built_and_played_without_editing_files() {
     for _ in 0..30 {
         window.frame(vec![]);
     }
-    assert!(window.editor.wants_mouse(), "there is a player");
+    assert!(window.editor.mouse() == Mouse::Look, "there is a player");
     window.press(Modifiers::COMMAND, Key::D);
     window.click("⏹ Stop");
     assert!(!window.editor.is_playing());
@@ -663,6 +665,7 @@ fn every_start_is_a_game_that_runs() {
             folder: folder.join(name),
             name: name.into(),
             start,
+            view: CameraView::FirstPerson,
             players: 3,
             gravity: 5.0,
         };
@@ -686,13 +689,28 @@ fn every_start_is_a_game_that_runs() {
         }
         let server = GameServer::open(&opened.scene, assets.clone(), &opened.project).unwrap();
         let controls = player::load_controls(&assets).unwrap();
-        let mut game =
-            player::play_alone(server, assets, &opened.project, registry(), controls, None);
+        let mut game = player::play_alone(
+            server,
+            Solo {
+                assets,
+                project: opened.project.clone(),
+                registry: registry(),
+                controls,
+                camera: None,
+                saves: Some(folder.join("saves")),
+                line: Line::default(),
+            },
+        );
         let mut world = World::new();
         game.enter(&mut world);
         run_ticks(&mut game, &mut world, 240);
         assert_eq!(game.script_problem(), None, "{name}");
-        assert_eq!(game.wants_mouse(), start != Start::Empty);
+        let expected = match start {
+            Start::Empty => Mouse::Drag,
+            Start::Adventure => Mouse::Pointer,
+            _ => Mouse::Look,
+        };
+        assert_eq!(game.mouse(), expected);
     }
     fs::remove_dir_all(&folder).unwrap();
 }
@@ -837,6 +855,7 @@ fn coins_in_the_small_game_can_be_collected() {
         folder: folder.join("game"),
         name: "Coins".into(),
         start: Start::Coins,
+        view: CameraView::FirstPerson,
         players: 1,
         gravity: 9.81,
     };
@@ -868,5 +887,315 @@ fn coins_in_the_small_game_can_be_collected() {
         }
         assert!(window.shows(expected), "{:?}", window.texts);
     }
+    fs::remove_dir_all(&folder).unwrap();
+}
+
+fn ahead_of(input: &Input) -> bool {
+    input.key(KeyCode::KeyW)
+}
+
+struct Bot {
+    game: player::Sandbox,
+    world: World,
+    input: Input,
+    context: egui::Context,
+    path: Vec<Vec3>,
+    worst: f32,
+    worst_alone: f32,
+    ticks: u32,
+    fighting: u32,
+}
+
+impl Bot {
+    fn named(&self, name: &str) -> Vec<Vec3> {
+        let mut found = Vec::new();
+        self.world
+            .each::<(&narcoleptic_scene::Name, &Transform)>(|_, (other, place)| {
+                if other.0 == name {
+                    found.push(place.translation);
+                }
+            });
+        found
+    }
+
+    fn hero(&self) -> Option<Vec3> {
+        let place = self.world.get::<Transform>(self.game.player()?)?;
+        Some(place.translation)
+    }
+
+    fn data(&self, name: &str) -> f64 {
+        let data = self
+            .game
+            .player()
+            .and_then(|player| self.world.get::<narcoleptic_scene::Data>(player));
+        match data.as_ref().and_then(|data| data.0.get(name)) {
+            Some(narcoleptic_scene::Datum::Number(number)) => *number,
+            _ => 0.0,
+        }
+    }
+
+    fn step(&mut self) {
+        self.ticks += 1;
+        run_ticks(&mut self.game, &mut self.world, 1);
+        self.game
+            .update(&mut self.world, 1.0 / 60.0, 1.0, &self.input);
+        self.input.end_frame();
+        let (game, world) = (&mut self.game, &mut self.world);
+        let mut output = self
+            .context
+            .run_ui(RawInput::default(), |ui| game.screen_ui(world, ui));
+        output.textures_delta.clear();
+        assert_eq!(self.game.script_problem(), None);
+        if let Some(hero) = self.hero() {
+            let correction = self.game.stats().correction;
+            self.worst = self.worst.max(correction);
+            let guards = self.named("Guard");
+            if guards.iter().all(|guard| guard.distance(hero) > 4.0) {
+                self.worst_alone = self.worst_alone.max(correction);
+            }
+        }
+    }
+
+    fn tap(&mut self, key: KeyCode) {
+        self.input.set_key(key, true);
+        self.step();
+        self.input.set_key(key, false);
+        self.step();
+    }
+
+    fn look_at(&mut self, target: Vec3) -> f32 {
+        let view = self.game.shown();
+        let wanted = (target - view.position).normalize();
+        let now = view.rotation * Vec3::NEG_Z;
+        let (yaw, pitch) = narcoleptic_physics::angles(wanted).unwrap();
+        let (old_yaw, old_pitch) = narcoleptic_physics::angles(now).unwrap();
+        let turn = (yaw - old_yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+            - std::f32::consts::PI;
+        let motion = glam::Vec2::new(-turn, -(pitch - old_pitch)) / 0.0022;
+        self.input.add_motion(motion.clamp_length_max(150.0));
+        wanted.angle_between(now)
+    }
+
+    fn fight(&mut self) -> bool {
+        let Some(hero) = self.hero() else {
+            return false;
+        };
+        let guards = self.named("Guard");
+        let near = guards
+            .into_iter()
+            .min_by(|a, b| a.distance(hero).total_cmp(&b.distance(hero)));
+        let near = near.filter(|guard| guard.distance(hero) < 12.0);
+        self.fighting = if near.is_some() { self.fighting + 1 } else { 0 };
+        let near = near.filter(|_| self.fighting % 240 < 150);
+        let fights = near.is_some();
+        let aimed = near.is_some_and(|guard| self.look_at(guard + Vec3::Y * 1.2) < 0.03);
+        self.input.set_mouse_button(MouseButton::Left, aimed);
+        fights
+    }
+
+    fn walk_the_path(&mut self) {
+        let mut still = 0;
+        let mut last = Vec3::ZERO;
+        let path = std::mem::take(&mut self.path);
+        let mut next = 0;
+        while let Some(&goal) = path.get(next) {
+            assert!(
+                self.ticks < 15_000,
+                "stuck at {:?} before {goal}",
+                self.hero()
+            );
+            let Some(hero) = self.hero() else {
+                self.step();
+                continue;
+            };
+            if self.data("health") < 45.0 && self.data("potions") > 0.0 {
+                self.input.set_mouse_button(MouseButton::Left, false);
+                self.tap(KeyCode::KeyB);
+                self.tap(KeyCode::Enter);
+                for _ in 0..15 {
+                    self.step();
+                }
+            }
+            if hero.y < -1.0 {
+                next = 0;
+            }
+            let fights = self.fight();
+            let arrived = (goal - hero).with_y(0.0).length() < 0.8;
+            if arrived && !fights {
+                next += 1;
+            }
+            if !fights && !arrived {
+                let ahead = self.look_at(goal + Vec3::Y * 1.5);
+                self.input.set_key(KeyCode::KeyW, ahead < 0.4);
+            } else {
+                self.input.set_key(KeyCode::KeyW, false);
+            }
+            still = if fights || hero.distance(last) > 0.03 {
+                0
+            } else {
+                still + 1
+            };
+            last = hero;
+            let climbs = !fights && goal.y > hero.y + 0.5 && ahead_of(&self.input);
+            let jumps = (climbs || still > 10) && self.ticks.is_multiple_of(18);
+            self.input.set_key(KeyCode::Space, jumps);
+            self.step();
+        }
+        self.input.set_key(KeyCode::KeyW, false);
+    }
+
+    fn use_the_gate(&mut self) {
+        let before = self.game.scene().to_owned();
+        for i in 0..240 {
+            if self.game.scene() != before {
+                break;
+            }
+            let gate = self.named("Gate")[0];
+            self.look_at(gate);
+            self.input.set_key(KeyCode::KeyE, i % 60 == 40);
+            self.step();
+        }
+        self.input.set_key(KeyCode::KeyE, false);
+        assert_ne!(self.game.scene(), before, "{:?}", self.hero());
+    }
+}
+
+#[test]
+fn the_adventure_can_be_won_with_lag() {
+    let folder = temporary("adventure");
+    let choices = Choices {
+        folder: folder.join("game"),
+        name: "Adventure".into(),
+        start: Start::Adventure,
+        view: CameraView::FirstPerson,
+        players: 4,
+        gravity: 9.81,
+    };
+    create(&choices).unwrap();
+    let opened = Opened::open(&choices.folder).unwrap();
+    let play = || {
+        let assets = Rc::new(Assets::new(&opened.folder));
+        let server = GameServer::open(&opened.scene, assets.clone(), &opened.project).unwrap();
+        let solo = Solo {
+            controls: player::load_controls(&assets).unwrap(),
+            assets,
+            project: opened.project.clone(),
+            registry: registry(),
+            camera: Some([0.0, 30.0, 0.0, 0.0, 0.0]),
+            saves: Some(folder.join("saves")),
+            line: Line {
+                lag: 100.0,
+                loss: 1.0,
+            },
+        };
+        let mut bot = Bot {
+            game: player::play_alone(server, solo),
+            world: World::new(),
+            input: Input::default(),
+            context: egui::Context::default(),
+            path: Vec::new(),
+            worst: 0.0,
+            worst_alone: 0.0,
+            ticks: 0,
+            fighting: 0,
+        };
+        bot.game.count_time_in_ticks();
+        bot.game.enter(&mut bot.world);
+        for _ in 0..60 {
+            bot.step();
+        }
+        bot
+    };
+    let start = |bot: &mut Bot| {
+        assert_eq!(bot.game.scene(), "main.scene.ron");
+        assert_eq!(bot.game.mouse(), Mouse::Pointer);
+        bot.tap(KeyCode::Enter);
+        for _ in 0..90 {
+            bot.step();
+        }
+        assert_eq!(bot.game.mouse(), Mouse::Look);
+        bot.input.set_mouse_captured(true);
+        bot.worst = 0.0;
+        bot.worst_alone = 0.0;
+    };
+
+    let mut bot = play();
+    start(&mut bot);
+    assert_eq!(bot.game.scene(), "island.scene.ron");
+    assert_eq!(bot.named("Guard").len(), 3);
+    let behind = bot.game.shown().position.distance(bot.hero().unwrap());
+    assert!(
+        (3.0..5.0).contains(&behind),
+        "the camera is {behind} m away"
+    );
+    assert_eq!(bot.data("health"), 100.0, "nobody attacks at once");
+
+    bot.tap(KeyCode::Escape);
+    assert_eq!(bot.game.mouse(), Mouse::Pointer, "the game is paused");
+    bot.tap(KeyCode::Escape);
+    assert_eq!(bot.game.mouse(), Mouse::Look);
+
+    let at = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
+    bot.path = vec![
+        at(0.0, 0.0, 11.0),
+        at(7.0, 0.0, 11.0),
+        at(-5.6, 0.0, 6.0),
+        at(-4.0, 0.0, 2.0),
+        at(-4.0, 1.4, -2.5),
+        at(-4.0, 2.8, -7.5),
+        at(0.0, 2.8, -9.0),
+        at(-8.5, 2.8, -12.0),
+        at(-8.5, 2.8, -16.5),
+        at(8.0, 2.8, -15.0),
+        at(0.0, 2.8, -16.2),
+    ];
+    bot.walk_the_path();
+    assert_eq!(bot.named("Guard").len(), 0);
+    let coins = bot.data("coins");
+    assert!(coins >= 2.0, "{coins} coins");
+    assert_eq!(
+        bot.worst_alone, 0.0,
+        "the own movement is predicted exactly"
+    );
+    assert!(bot.worst < 0.3, "{} m when pushed by others", bot.worst);
+    bot.use_the_gate();
+    for _ in 0..60 {
+        bot.step();
+    }
+    assert_eq!(bot.game.scene(), "temple.scene.ron");
+    assert_eq!(bot.data("coins"), coins, "coins are kept");
+    drop(bot);
+
+    let mut bot = play();
+    start(&mut bot);
+    assert_eq!(
+        bot.game.scene(),
+        "temple.scene.ron",
+        "it goes on from the save"
+    );
+    assert_eq!(bot.data("coins"), coins);
+    bot.path = vec![
+        at(0.0, 0.0, 9.0),
+        at(0.0, 0.0, 4.0),
+        at(12.0, 0.0, 2.0),
+        at(12.0, 0.0, -3.0),
+        at(11.5, 0.0, -9.0),
+        at(8.0, 0.0, -12.0),
+        at(0.0, 0.0, -11.0),
+        at(-7.0, 0.0, -17.0),
+        at(0.0, 0.0, -18.2),
+    ];
+    bot.walk_the_path();
+    assert_eq!(bot.named("Guard").len(), 0);
+    bot.use_the_gate();
+    for _ in 0..60 {
+        bot.step();
+    }
+    assert_eq!(bot.game.scene(), "main.scene.ron");
+    assert!(bot.game.player().is_none());
+    let panels = format!("{:?}", bot.game.panels()["title"].element);
+    assert!(panels.contains("You made it, with"), "{panels}");
+    assert!(!panels.contains("Continue"), "the save is used up");
+    drop(bot);
     fs::remove_dir_all(&folder).unwrap();
 }

@@ -4,6 +4,7 @@ use glam::{Mat4, Vec2, Vec3, camera::rh};
 pub struct Camera {
     pub position: Vec3,
     pub direction: Vec3,
+    pub up: Vec3,
     pub fov_y: f32,
     pub near: f32,
 }
@@ -25,7 +26,9 @@ impl Camera {
     }
 
     fn up_hint(&self) -> Vec3 {
-        if self.direction.y.abs() > 0.9999 {
+        if self.direction.dot(self.up).abs() < 0.9999 * self.up.length() {
+            self.up
+        } else if self.direction.y.abs() > 0.9999 {
             Vec3::NEG_Z
         } else {
             Vec3::Y
@@ -42,6 +45,7 @@ mod tests {
         let camera = Camera {
             position: Vec3::ZERO,
             direction: Vec3::NEG_Z,
+            up: Vec3::Y,
             fov_y: 1.0,
             near: 0.1,
         };

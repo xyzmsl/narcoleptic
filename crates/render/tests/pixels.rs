@@ -94,6 +94,7 @@ fn looking(position: Vec3, direction: Vec3) -> Camera {
     Camera {
         position,
         direction: direction.normalize(),
+        up: Vec3::Y,
         fov_y: 1.2,
         near: 0.05,
     }

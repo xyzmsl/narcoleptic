@@ -1,22 +1,29 @@
 use std::{
+    cell::RefCell,
     collections::{HashMap, VecDeque},
+    rc::Rc,
     time::Duration,
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use narcoleptic_assets::Assets;
 use narcoleptic_ecs::{ComponentInfo, Entity, Registry, Value, World};
-use narcoleptic_physics::CharacterMotion;
-use narcoleptic_scene::Transform;
-use serde::de::DeserializeOwned;
+use narcoleptic_physics::{
+    Actions, Body, CharacterMotion, Movement, Physics, PlayerInput, SEEN_STEPS,
+};
+use narcoleptic_scene::{Datum, Transform};
+use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
-    Connection, Packet, PlayerInput, Status,
-    prediction::{Body, Prediction},
-    protocol::{Header, MAX_INPUTS_PER_PACKET, Received, Rules, ToClient, replicated},
+    Connection, Packet, Status,
+    prediction::Prediction,
+    protocol::{
+        Header, LONGEST_MESSAGE, MAX_INPUTS_PER_PACKET, Received, Rules, ToClient, ToServer,
+        fingerprint, replicated,
+    },
     server::{greeting, inputs_packet},
     shown::Shown,
-    snapshot::{Change, Links, Reader, Update, read_update},
+    snapshot::{Change, Links, Reader, Update, put, read_update},
 };
 
 const WAITING_WINDOW: usize = 60;
@@ -34,7 +41,8 @@ pub struct Client {
     connection: Box<dyn Connection>,
     components: Vec<ComponentInfo>,
     place_component: Option<u8>,
-    hello: Option<Packet>,
+    greeted: bool,
+    game: u32,
     closed: Option<String>,
     received: Received,
     newest: u32,
@@ -73,7 +81,8 @@ impl Client {
                 .position(|info| info.name == "Transform")
                 .map(|i| i as u8),
             components,
-            hello: Some(greeting(registry, rules.game)),
+            greeted: false,
+            game: rules.game,
             closed: None,
             received: Received::default(),
             newest: 0,
@@ -93,6 +102,42 @@ impl Client {
             ping: 0.0,
             bytes: VecDeque::new(),
         }
+    }
+
+    pub fn set_actions(&mut self, actions: Rc<Actions>) {
+        self.prediction.actions = actions;
+    }
+
+    pub fn actions(&self) -> &Rc<Actions> {
+        &self.prediction.actions
+    }
+
+    pub fn set_movement(&mut self, movement: Box<dyn Movement>) {
+        self.prediction.movement = movement;
+    }
+
+    pub fn physics(&self) -> Rc<RefCell<Physics>> {
+        self.prediction.physics.clone()
+    }
+
+    pub fn local(&self, remote: Entity) -> Option<Entity> {
+        self.shown.links.get(remote.to_bits())
+    }
+
+    pub fn remote(&self, local: Entity) -> Option<Entity> {
+        self.shown.links.remote(local).map(Entity::from_bits)
+    }
+
+    pub fn send_message(&mut self, message: &impl Serialize) -> Result<()> {
+        let mut data = Vec::new();
+        put(&mut data, message);
+        if data.len() > LONGEST_MESSAGE {
+            bail!("this message is too long");
+        }
+        let mut bytes = Vec::new();
+        put(&mut bytes, &ToServer::Message(data));
+        self.connection.send(Packet::Reliable(bytes));
+        Ok(())
     }
 
     pub fn status(&self) -> Status {
@@ -146,17 +191,19 @@ impl Client {
         self.closed.get_or_insert(reason.into());
     }
 
-    pub fn send(&mut self, now: Duration, input: PlayerInput) {
+    pub fn send(&mut self, now: Duration, mut input: PlayerInput) {
         self.now = now;
         self.connection.update(now);
-        if self.connection.status() == Status::Connected
-            && let Some(hello) = self.hello.take()
-        {
+        if self.connection.status() == Status::Connected && !self.greeted {
+            self.greeted = true;
+            let actions = (**self.actions()).clone();
+            let hello = greeting(fingerprint(&self.components), self.game, actions);
             self.connection.send(hello);
         }
         if !self.ready || self.closed.is_some() {
             return;
         }
+        input.seen = (self.shown.tick() * f64::from(SEEN_STEPS)).round().max(0.0) as u32;
         self.prediction.add(input);
         let newest = self.prediction.newest();
         if self.sent_at.back().is_none_or(|(last, _)| *last < newest) {
@@ -212,19 +259,23 @@ impl Client {
         self.predict(world, assets, dt);
     }
 
-    fn predict(&mut self, world: &World, assets: &Assets, dt: f32) {
+    fn predict(&mut self, world: &mut World, assets: &Assets, dt: f32) {
         let Some(latest) = self.player.and_then(|player| self.links.get(player)) else {
             return;
         };
         let body = self.prediction.run(&mut self.latest, assets, latest, dt);
-        let (Some(body), Some(shown)) = (body, self.player()) else {
+        let (Some(mut body), Some(shown)) = (body, self.player()) else {
             return;
         };
-        if let Some(mut transform) = world.get_mut::<Transform>(shown) {
-            transform.translation = body.feet;
+        for datum in body.state.values_mut() {
+            if let Datum::Entity(entity) = datum {
+                let remote = self.links.remote(*entity);
+                let local = remote.and_then(|remote| self.shown.links.get(remote));
+                *entity = local.unwrap_or(Entity::NONE);
+            }
         }
-        if let Some(mut motion) = world.get_mut::<CharacterMotion>(shown) {
-            *motion = body.motion;
+        if world.has::<Transform>(shown) && world.has::<CharacterMotion>(shown) {
+            body.write(world, shown);
         }
     }
 
@@ -289,16 +340,7 @@ impl Client {
     fn answer(&mut self, input: u32) {
         self.answered = input;
         let player = self.player.and_then(|player| self.links.get(player));
-        let body = player.and_then(|player| {
-            Some(Body {
-                feet: self.latest.get::<Transform>(player)?.translation,
-                motion: self
-                    .latest
-                    .get::<CharacterMotion>(player)
-                    .map(|motion| *motion)
-                    .unwrap_or_default(),
-            })
-        });
+        let body = player.and_then(|player| Body::read(&self.latest, player));
         self.prediction.answered(input, body);
     }
 

@@ -15,9 +15,24 @@ end
 ";
 
 const ENTITY: &str = "
+declare class Input
+    yaw: number
+    pitch: number
+    function held(self, name: string): boolean
+    function pressed(self, name: string): boolean
+    function stick(self, name: string): vector
+    function direction(self): vector
+    function aim(self): vector
+    function set_aim(self, direction: vector): ()
+end
+
 declare class Entity
     function exists(self): boolean
     function position(self): vector
+    function rotation(self): Rotation
+    function eyes(self): vector
+    function input(self): Input?
+    function send(self, name: string, data: any?, player: Entity?): ()
     function destroy(self): ()
 ";
 
@@ -27,6 +42,62 @@ export type Script = {
     [string]: any,
 }
 
+export type Mover = {
+    entity: Entity,
+    position: vector,
+    velocity: vector,
+    grounded: boolean,
+    rotation: Rotation,
+    state: { [string]: any },
+    walk: (self: Mover, velocity: vector, acceleration: number) -> (),
+    fall: (self: Mover, scale: number?) -> (),
+    jump: (self: Mover, height: number) -> (),
+    turn: (self: Mover, direction: vector, degrees_per_second: number?) -> (),
+    [string]: any,
+}
+
+export type Search = {
+    ignore: (Entity | { Entity })?,
+    radius: number?,
+    seen_by: Entity?,
+}
+
+export type Hit = {
+    entity: Entity,
+    position: vector,
+    normal: vector,
+    distance: number,
+}
+
+export type Style = {
+    width: number?,
+    height: number?,
+    gap: number?,
+    padding: number?,
+    color: (vector | string)?,
+    background: (vector | string)?,
+    radius: number?,
+    size: number?,
+    align: (\"left\" | \"top\" | \"center\" | \"right\" | \"bottom\")?,
+    opacity: number?,
+    wrap: boolean?,
+    disabled: boolean?,
+    columns: number?,
+    [number]: Element | false,
+}
+
+export type Element = Style & { kind: string }
+
+export type Placement = {
+    at: string?,
+    over: Entity?,
+    offset: vector?,
+    margin: number?,
+    menu: boolean?,
+    cancelled: (() -> ())?,
+    dim: number?,
+}
+
 declare world: {
     spawn: (components: Components) -> Entity,
     find: (name: string) -> Entity?,
@@ -34,6 +105,9 @@ declare world: {
     players: () -> { Entity },
     player: () -> Entity?,
     time: () -> number,
+    gravity: () -> number,
+    cast: (from: vector, direction: vector, distance: number, search: Search?) -> Hit?,
+    near: (position: vector, radius: number, search: Search?) -> { Entity },
 }
 
 declare rotation: {
@@ -48,6 +122,43 @@ declare sound: {
 
 declare screen: {
     show: (key: string, text: string?) -> (),
+}
+
+declare input: Input
+
+declare camera: {
+    set: (position: vector, rotation: Rotation, degrees: number?) -> (),
+    position: () -> vector,
+    rotation: () -> Rotation,
+}
+
+declare game: {
+    memory: { [string]: any },
+    load: (scene: string) -> (),
+    scene: () -> string,
+    quit: () -> (),
+}
+
+declare save: {
+    write: (name: string, version: number, data: any) -> (),
+    read: (name: string) -> (any, number?),
+    list: () -> { string },
+    delete: (name: string) -> (),
+}
+
+declare ui: {
+    show: (name: string, element: Element, placement: Placement?) -> (),
+    hide: (name: string) -> (),
+    column: (contents: Style) -> Element,
+    row: (contents: Style) -> Element,
+    grid: (contents: Style) -> Element,
+    stack: (contents: Style) -> Element,
+    text: (text: string | number, style: Style?) -> Element,
+    button: (label: string | Element, clicked: () -> (), style: Style?) -> Element,
+    bar: (value: number, style: Style?) -> Element,
+    slider: (value: number, changed: (value: number) -> (), style: Style?) -> Element,
+    image: (file: string, style: Style?) -> Element,
+    space: (size: number) -> Element,
 }
 ";
 

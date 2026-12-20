@@ -15,17 +15,13 @@ use std::{
 use anyhow::{Context, Result};
 use args::Args;
 use narcoleptic_assets::{Assets, Image};
-use narcoleptic_ecs::{Registry, World};
-use narcoleptic_net::{
-    Client, Conditions, Connection, Identity, KnownServers, QuicConnection, QuicListener,
-    Simulated, local_pair,
-};
-use narcoleptic_project::{Opened, Project, exported_game};
+use narcoleptic_ecs::World;
+use narcoleptic_net::{Identity, KnownServers, QuicConnection, QuicListener, local_pair};
+use narcoleptic_project::{Opened, exported_game};
 use narcoleptic_render::{Gpu, capture};
 use narcoleptic_runtime::{Game, WindowOptions, run};
-use narcoleptic_script::{ScriptRunner, Side};
-use player::{Sandbox, load_controls};
-use server::{GameServer, data_folder, registry, rules};
+use player::{Line, Sandbox, Setup, connect, load_controls};
+use server::{GameServer, data_folder, registry, saves_folder};
 
 fn main() -> Result<()> {
     start_log();
@@ -82,12 +78,16 @@ fn start() -> Result<()> {
         return Ok(());
     }
     let controls = load_controls(&assets)?;
+    let line = Line {
+        lag: args.lag,
+        loss: args.loss,
+    };
     let registry = registry();
     let (client, server) = match &args.connect {
         Some(address) => {
             let known = KnownServers::new(data_folder().join("known_servers"));
             let connection = QuicConnection::connect(address, known);
-            (make_client(connection, &args, &registry, project), None)
+            (connect(connection, &registry, project, line), None)
         }
         None => {
             let mut server = open(&args, &opened, assets.clone())?;
@@ -101,20 +101,21 @@ fn start() -> Result<()> {
             }
             let (here, there) = local_pair();
             server.add(here, Duration::ZERO);
-            (make_client(there, &args, &registry, project), Some(server))
+            (connect(there, &registry, project, line), Some(server))
         }
     };
     let mut world = World::new();
-    let scripts = ScriptRunner::new(Side::Client, registry, assets.clone());
-    let mut game = Sandbox::new(
-        assets.clone(),
-        project,
+    let mut game = Sandbox::new(Setup {
+        assets: assets.clone(),
+        project: project.clone(),
+        registry,
         client,
-        scripts,
         server,
         controls,
-        args.camera,
-    );
+        camera: args.camera,
+        flies: args.camera.is_some(),
+        saves: Some(saves_folder(project)),
+    });
     game.enter(&mut world);
 
     if args.needs_window() {
@@ -173,29 +174,6 @@ fn simulate(server: &mut GameServer, ticks: u32) {
             "simulated {simulated:.1} s in {:.0} ms",
             started.elapsed().as_secs_f32() * 1000.0
         );
-    }
-}
-
-fn make_client(
-    connection: impl Connection + 'static,
-    args: &Args,
-    registry: &Registry,
-    project: &Project,
-) -> Client {
-    let conditions = Conditions {
-        one_way_delay: Duration::from_secs_f32(args.lag / 2000.0),
-        loss: args.loss / 100.0,
-        seed: 1,
-        ..Default::default()
-    };
-    if conditions.is_perfect() {
-        Client::with_rules(connection, registry, rules(project))
-    } else {
-        Client::with_rules(
-            Simulated::new(connection, conditions),
-            registry,
-            rules(project),
-        )
     }
 }
 

@@ -4,6 +4,7 @@ pub mod export;
 mod files;
 mod forms;
 pub mod gizmo;
+pub mod guests;
 mod inspector;
 mod launch;
 mod pick;

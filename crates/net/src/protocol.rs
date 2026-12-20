@@ -1,35 +1,11 @@
-use glam::Vec3;
 use narcoleptic_ecs::{ComponentInfo, Registry};
-use narcoleptic_physics::CharacterInput;
+use narcoleptic_physics::{Actions, PlayerInput};
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 pub const MAX_DATAGRAM: usize = 1100;
-pub const MAX_INPUTS_PER_PACKET: usize = 30;
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
-pub struct PlayerInput {
-    pub direction: Vec3,
-    pub yaw: f32,
-    pub pitch: f32,
-    pub run: bool,
-    pub jump: bool,
-    pub interact: bool,
-}
-
-impl PlayerInput {
-    pub fn is_valid(&self) -> bool {
-        self.direction.is_finite() && self.yaw.is_finite() && self.pitch.is_finite()
-    }
-
-    pub fn character(&self) -> CharacterInput {
-        CharacterInput {
-            direction: self.direction,
-            run: self.run,
-            jump: self.jump,
-        }
-    }
-}
+pub const MAX_INPUTS_PER_PACKET: usize = 20;
+pub const LONGEST_MESSAGE: usize = 16 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rules {
@@ -52,7 +28,9 @@ pub enum ToServer {
         protocol: u32,
         components: u32,
         game: u32,
+        actions: Actions,
     },
+    Message(Vec<u8>),
 }
 
 #[derive(Debug, Serialize, Deserialize)]

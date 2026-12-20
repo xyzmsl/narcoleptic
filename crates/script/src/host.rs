@@ -2,22 +2,65 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     rc::Rc,
     time::SystemTime,
 };
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use mlua::{Error, Lua, Result, Table, Value};
 use narcoleptic_assets::Assets;
 use narcoleptic_ecs::{ComponentInfo, Entity, Registry, World};
+use narcoleptic_physics::{History, Past, Physics, PlayerIntent, SEEN_STEPS};
 
-use crate::api::Handle;
+use crate::{api::Handle, note::Note, ui::Panel};
+
+const LONGEST_REWIND: f64 = 30.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     Server,
     Client,
+    Movement,
+}
+
+impl Side {
+    pub fn of(file: &str) -> Self {
+        if file.ends_with(".client.luau") {
+            Self::Client
+        } else if file.ends_with(".move.luau") {
+            Self::Movement
+        } else {
+            Self::Server
+        }
+    }
+}
+
+pub type Key = (Entity, Rc<str>);
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Message {
+    pub entity: Entity,
+    pub name: String,
+    pub data: Note,
+    pub player: Option<Entity>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct View {
+    pub position: Vec3,
+    pub rotation: Quat,
+    pub fov_y: f32,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            fov_y: 0.9,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -38,7 +81,27 @@ pub struct Host {
     pub created: RefCell<BTreeSet<Entity>>,
     pub time: Cell<f64>,
     pub sounds: RefCell<Vec<Sound>>,
-    pub screen: RefCell<BTreeMap<String, String>>,
+    pub screen: RefCell<BTreeMap<String, (Option<Key>, String)>>,
+    pub panels: RefCell<BTreeMap<String, Panel>>,
+    pub running: RefCell<Option<Key>>,
+    pub input: RefCell<PlayerIntent>,
+    pub inputs: RefCell<BTreeMap<Entity, PlayerIntent>>,
+    pub aim: Cell<Option<(f32, f32)>>,
+    pub messages: RefCell<Vec<Message>>,
+    pub physics: RefCell<Option<Rc<RefCell<Physics>>>>,
+    pub history: RefCell<Option<Rc<RefCell<History>>>>,
+    pub tick: Cell<u32>,
+    pub stale: Cell<bool>,
+    pub mover: Cell<Entity>,
+    pub gravity: Cell<f32>,
+    pub dt: Cell<f32>,
+    pub alpha: Cell<Option<f32>>,
+    pub view: Cell<View>,
+    pub new_view: Cell<Option<View>>,
+    pub scene: RefCell<String>,
+    pub level: RefCell<Option<String>>,
+    pub quits: Cell<bool>,
+    pub saves: RefCell<Option<PathBuf>>,
     pub files: RefCell<BTreeMap<String, Stamp>>,
     pub modules: RefCell<BTreeMap<String, Option<Value>>>,
     pub handles: RefCell<Option<Table>>,
@@ -56,6 +119,26 @@ impl Host {
             time: Cell::default(),
             sounds: RefCell::default(),
             screen: RefCell::default(),
+            panels: RefCell::default(),
+            running: RefCell::default(),
+            input: RefCell::default(),
+            inputs: RefCell::default(),
+            aim: Cell::default(),
+            messages: RefCell::default(),
+            physics: RefCell::default(),
+            history: RefCell::default(),
+            tick: Cell::default(),
+            stale: Cell::new(true),
+            mover: Cell::new(Entity::NONE),
+            gravity: Cell::new(9.81),
+            dt: Cell::new(1.0 / 60.0),
+            alpha: Cell::default(),
+            view: Cell::default(),
+            new_view: Cell::default(),
+            scene: RefCell::default(),
+            level: RefCell::default(),
+            quits: Cell::default(),
+            saves: RefCell::default(),
             files: RefCell::default(),
             modules: RefCell::default(),
             handles: RefCell::default(),
@@ -66,6 +149,25 @@ impl Host {
         lua.app_data_ref::<Rc<Self>>()
             .map(|host| host.clone())
             .ok_or_else(|| Error::runtime("this is not available here"))
+    }
+
+    pub fn physics(&self) -> Result<Rc<RefCell<Physics>>> {
+        let physics = self.physics.borrow().clone();
+        let physics = physics.ok_or_else(|| Error::runtime("there is no physics here"))?;
+        if self.side == Side::Client && self.stale.replace(false) {
+            physics
+                .borrow_mut()
+                .follow(&mut self.world.borrow_mut(), &self.assets);
+        }
+        Ok(physics)
+    }
+
+    pub fn seen_by(&self, player: Entity) -> Option<Past> {
+        let history = self.history.borrow().clone()?;
+        let seen = self.inputs.borrow().get(&player)?.input.seen;
+        let now = f64::from(self.tick.get());
+        let seen = (f64::from(seen) / f64::from(SEEN_STEPS)).clamp(now - LONGEST_REWIND, now);
+        history.borrow().at(seen)
     }
 
     pub fn component(&self, name: &str) -> Result<ComponentInfo> {
@@ -85,6 +187,12 @@ impl Host {
 
     pub fn check_change(&self, entity: Entity) -> Result<()> {
         self.check(entity)?;
+        if self.side == Side::Movement {
+            return Err(Error::runtime(
+                "movement scripts can't change the world, only self.velocity, self.rotation and \
+                 self.state",
+            ));
+        }
         if self.side == Side::Client && !self.created.borrow().contains(&entity) {
             return Err(Error::runtime(
                 "this entity belongs to the server. Client scripts can only change what they created",

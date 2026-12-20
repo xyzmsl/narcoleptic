@@ -13,22 +13,27 @@ use narcoleptic_assets::{Assets, SHAPES};
 use narcoleptic_ecs::{Registry, Value, World};
 use narcoleptic_project::{Opened, PROJECT_FILE, Project, write_whole};
 use narcoleptic_runtime::{
-    Area, Controls, FlyCamera, Frame, Game, Input,
-    egui::{self, Color32, Key, KeyboardShortcut, Modifiers, Rect, Ui},
+    Area, Controls, FlyCamera, Frame, Game, Input, Mouse,
+    egui::{
+        self, Color32, Key, KeyboardShortcut, Modifiers, Rect, Ui,
+        containers::menu::{MenuButton, MenuConfig},
+    },
 };
 use narcoleptic_scene::{save_scene_text, scene_of, spawn_model, spawn_scene};
-use player::{DEFAULT_CONTROLS, Sandbox, load_controls, play_alone, starting_camera};
-use server::{GameServer, registry};
+use narcoleptic_script::Side;
+use player::{DEFAULT_CONTROLS, Line, Sandbox, Solo, load_controls, play_alone, starting_camera};
+use server::{GameServer, registry, saves_folder};
 
 use crate::{
     document::{Document, Id},
     files::{FileAction, Files, Item, scene_file, script_file},
     forms::{Answer, ERROR, ExportAnswer, ExportForm, SettingsForm},
     gizmo::Mode,
+    guests::{Guests, LAGS, MOST_GUESTS, PlayOptions},
     inspector::{Ask, Inspector},
     launch,
     pick::{Meshes, corners},
-    projects::{NEW_SCRIPT, refresh_types},
+    projects::{refresh_types, starting_script},
     stage::Stage,
     templates::{self, OTHERS, SHAPE_NAMES, Template},
     tree::{Tree, TreeAction},
@@ -69,7 +74,7 @@ enum Dialog {
     },
     NewScript {
         name: String,
-        client: bool,
+        side: Side,
         onto: Option<Id>,
     },
     Keys,
@@ -85,6 +90,7 @@ struct Playing {
     over: bool,
     game: Box<Sandbox>,
     stopped_world: World,
+    _guests: Guests,
 }
 
 pub struct Editor {
@@ -111,6 +117,7 @@ pub struct Editor {
     controls: Controls,
     looking: bool,
     playing: Option<Playing>,
+    pub play_options: PlayOptions,
     dialog: Option<Dialog>,
     message: Option<Message>,
     closing: bool,
@@ -160,6 +167,7 @@ impl Editor {
             camera: None,
             looking: false,
             playing: None,
+            play_options: PlayOptions::default(),
             dialog: None,
             message: None,
             closing: false,
@@ -369,43 +377,57 @@ impl Editor {
         let start = || {
             let mut game_world = World::new();
             spawn_scene(self.document.scene(), &mut game_world, &self.registry)?;
-            let has_player = self
-                .document
-                .scene()
-                .values()
-                .any(|entity| entity.contains_key("Character"));
-            let camera = self.camera.as_ref().filter(|_| !has_player).map(|camera| {
+            let has_view =
+                self.document.scene().values().any(|entity| {
+                    entity.contains_key("Character") || entity.contains_key("Camera")
+                });
+            let camera = self.camera.as_ref().filter(|_| !has_view).map(|camera| {
                 let [x, y, z] = camera.position.to_array();
                 [x, y, z, camera.yaw.to_degrees(), camera.pitch.to_degrees()]
             });
+            let options = self.play_options;
             let project = Project {
-                players: 1,
+                players: options.players,
                 ..self.project.clone()
             };
-            let server = GameServer::new(
+            let mut server = GameServer::new(
                 game_world,
                 self.registry.clone(),
                 self.assets.clone(),
                 &project,
             );
-            let mut game = play_alone(
-                server,
-                self.assets.clone(),
-                &project,
-                self.registry.clone(),
-                load_controls(&self.assets)?,
+            let name = self.file.clone().unwrap_or_default();
+            server.set_scene(&name);
+            let opened = if self.folder.join(PROJECT_FILE).exists() {
+                self.folder.clone()
+            } else {
+                self.folder.join(name)
+            };
+            let guests = Guests::invite(&mut server, &opened, options)?;
+            let solo = Solo {
+                assets: self.assets.clone(),
+                registry: self.registry.clone(),
+                controls: load_controls(&self.assets)?,
                 camera,
-            );
+                saves: Some(self.saves(&project)),
+                line: Line {
+                    lag: options.lag as f32,
+                    loss: 0.0,
+                },
+                project,
+            };
+            let mut game = play_alone(server, solo);
             game.enable_sound();
             let mut world = World::new();
             game.enter(&mut world);
-            anyhow::Ok((game, world))
+            anyhow::Ok((game, world, guests))
         };
         match catch_unwind(AssertUnwindSafe(start)) {
-            Ok(Ok((game, played))) => {
+            Ok(Ok((game, played, guests))) => {
                 self.playing = Some(Playing {
                     over: false,
                     game: Box::new(game),
+                    _guests: guests,
                     stopped_world: std::mem::replace(world, played),
                 });
                 self.message = None;
@@ -413,6 +435,13 @@ impl Editor {
             Ok(Err(error)) => self.complain(format!("The game could not start: {error:#}")),
             Err(_) => self.complain("The game crashed while starting. The terminal shows why"),
         }
+    }
+
+    fn saves(&self, project: &Project) -> PathBuf {
+        if cfg!(test) {
+            return std::env::temp_dir().join(format!("narcoleptic-saves-{}", std::process::id()));
+        }
+        saves_folder(project)
     }
 
     fn stop(&mut self) {
@@ -630,6 +659,32 @@ impl Editor {
             if ui.add(button).on_hover_text("F5").clicked() {
                 self.play_or_stop(world);
             }
+            let options = &mut self.play_options;
+            let text = match (options.players, options.lag) {
+                (1, 0) => "1 player".to_owned(),
+                (1, lag) => format!("1 player, {lag} ms"),
+                (players, 0) => format!("{players} players"),
+                (players, lag) => format!("{players} players, {lag} ms"),
+            };
+            ui.add_enabled_ui(stopped, |ui| {
+                let stays =
+                    MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                MenuButton::new(text).config(stays).ui(ui, |ui| {
+                    ui.label("Each player gets a window");
+                    ui.horizontal(|ui| {
+                        for players in 1..=MOST_GUESTS {
+                            ui.selectable_value(&mut options.players, players, players.to_string());
+                        }
+                    });
+                    ui.separator();
+                    ui.label("Pretend that everyone has a lag of");
+                    ui.horizontal(|ui| {
+                        for lag in LAGS {
+                            ui.selectable_value(&mut options.lag, lag, format!("{lag} ms"));
+                        }
+                    });
+                });
+            });
         });
     }
 
@@ -702,7 +757,7 @@ impl Editor {
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
         }
-        write_whole(&path, NEW_SCRIPT)?;
+        write_whole(&path, starting_script(file))?;
         self.files.read();
         if let Some(id) = onto.filter(|&id| self.document.contains(id)) {
             self.add_script(id, file.to_owned());
@@ -802,7 +857,7 @@ impl Editor {
     fn ask_for_script(&mut self, onto: Option<Id>) {
         self.dialog = Some(Dialog::NewScript {
             name: String::new(),
-            client: false,
+            side: Side::Server,
             onto,
         });
     }
@@ -1090,7 +1145,7 @@ impl Editor {
                 }
                 Dialog::NewScript {
                     mut name,
-                    mut client,
+                    mut side,
                     onto,
                 } => {
                     ui.heading("New script");
@@ -1103,9 +1158,14 @@ impl Editor {
                     if ui.memory(|memory| memory.focused().is_none()) {
                         edit.request_focus();
                     }
-                    ui.radio_value(&mut client, false, "Server: what happens in the game");
-                    ui.radio_value(&mut client, true, "Client: what one player sees");
-                    let file = script_file(&name, client);
+                    for (choice, text) in [
+                        (Side::Server, "Server: what happens in the game"),
+                        (Side::Client, "Client: what one player sees"),
+                        (Side::Movement, "Movement: how a character moves"),
+                    ] {
+                        ui.radio_value(&mut side, choice, text);
+                    }
+                    let file = script_file(&name, side);
                     let there = file
                         .as_ref()
                         .filter(|file| self.files.scripts.contains(file));
@@ -1135,7 +1195,7 @@ impl Editor {
                         } else if ui.button("Cancel").clicked() {
                             open = None;
                         } else {
-                            open = Some(Dialog::NewScript { name, client, onto });
+                            open = Some(Dialog::NewScript { name, side, onto });
                         }
                     });
                 }
@@ -1291,7 +1351,7 @@ impl Editor {
     }
 
     fn view(&mut self, ui: &mut Ui, world: &World) {
-        if let Some(playing) = &self.playing {
+        if let Some(playing) = &mut self.playing {
             let rect = ui.max_rect();
             let response = ui.allocate_rect(rect, egui::Sense::click());
             self.viewport.rect = rect;
@@ -1359,13 +1419,19 @@ impl Game for Editor {
         self.guard(|game| game.tick(world, dt));
     }
 
-    fn update(&mut self, world: &World, dt: f32, input: &Input) {
+    fn update(&mut self, world: &mut World, dt: f32, alpha: f32, input: &Input) {
         self.looking = false;
         if let Some(form) = &mut self.settings {
             return form.take_input(input);
         }
         if self.playing.is_some() {
-            self.guard(|game| game.update(world, dt, input));
+            let quits = self.guard(|game| {
+                game.update(world, dt, alpha, input);
+                game.wants_to_close()
+            });
+            if quits == Some(true) {
+                self.stop();
+            }
             return;
         }
         let Some(camera) = &mut self.camera else {
@@ -1406,10 +1472,9 @@ impl Game for Editor {
         }
     }
 
-    fn wants_mouse(&self) -> bool {
-        self.playing
-            .as_ref()
-            .is_some_and(|playing| playing.game.wants_mouse())
+    fn mouse(&self) -> Mouse {
+        let playing = self.playing.as_ref();
+        playing.map_or(Mouse::Drag, |playing| playing.game.mouse())
     }
 
     fn screen_ui(&mut self, world: &mut World, ui: &mut Ui) {

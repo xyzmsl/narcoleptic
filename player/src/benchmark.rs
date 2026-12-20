@@ -28,6 +28,7 @@ pub fn run(game: &mut Sandbox, world: &mut World, assets: &Assets, size: (u32, u
             };
             game.turn(turn.to_radians() * direction);
             let started = Instant::now();
+            game.show(world, 1.0, 1.0 / 60.0);
             let frame = game.frame(world, 1.0);
             let stats = offscreen.draw(&gpu, assets, world, &frame)?;
             if i >= WARM_UP {

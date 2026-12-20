@@ -12,7 +12,7 @@ use narcoleptic_project::{GAME_FOLDER, PROJECT_FILE, Project};
 
 const PROGRAMS_FOLDER: &str = "programs";
 const COOKED: &str = ".cooked";
-const COPIED: [&str; 4] = [".ron", ".luau", ".wav", ".ogg"];
+const COPIED: [&str; 7] = [".ron", ".luau", ".wav", ".ogg", ".png", ".jpg", ".jpeg"];
 const LICENSES: &str = include_str!("../licenses.txt");
 const KEPT_LINES: usize = 12;
 

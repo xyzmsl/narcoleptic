@@ -40,6 +40,10 @@ fn change_something(world: &mut World, random: &mut Random) {
     match random.below(if all.len() < 30 { 12 } else { 11 }) {
         0 if all.len() > 10 => {
             world.despawn(any(random));
+            if random.below(2) == 0 {
+                let place = Transform::from_translation(random.vector());
+                world.spawn((place, PointLight::default()));
+            }
         }
         1 => {
             let parent = any(random);

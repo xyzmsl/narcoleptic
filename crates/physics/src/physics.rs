@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
+    rc::Rc,
     sync::Mutex,
 };
 
@@ -12,14 +13,15 @@ use rapier3d::{
     prelude::{
         ActiveCollisionTypes, ActiveEvents, ColliderBuilder, ColliderHandle, ColliderSet,
         CollisionEvent, ContactPair, EventHandler, InteractionGroups, LockedAxes, PhysicsWorld,
-        QueryFilter, Ray, RigidBodyBuilder, RigidBodyHandle, RigidBodySet, SharedShape,
+        RigidBodyBuilder, RigidBodyHandle, RigidBodySet, SharedShape,
     },
 };
 
 use crate::{
-    BodyKind, Character, CharacterInput, CharacterMotion, Collider, ColliderShape, Paused,
-    RigidBody, Velocity,
-    character::Walker,
+    BodyKind, Character, CharacterInput, CharacterMotion, Collider, ColliderShape, Movement,
+    Paused, RigidBody, Velocity,
+    character::{Body as CharacterBody, BuiltIn, Walker},
+    input::{Actions, PlayerIntent},
     math::{from_rapier, pose, pose_to_affine, rotation, split, to_rapier},
 };
 
@@ -46,27 +48,27 @@ pub struct Contacts {
 #[derive(Default)]
 pub struct Physics {
     follows: bool,
-    world: PhysicsWorld,
-    bodies: BTreeMap<Entity, Body>,
-    colliders: BTreeMap<Entity, Attached>,
-    walkers: BTreeMap<Entity, Walker>,
+    pub(crate) world: PhysicsWorld,
+    pub(crate) bodies: BTreeMap<Entity, Body>,
+    pub(crate) colliders: BTreeMap<Entity, Attached>,
+    pub(crate) walkers: BTreeMap<Entity, Walker>,
     meshes: HashMap<MeshKey, Option<SharedShape>>,
     generation: u64,
     touching: BTreeMap<[(u32, u32); 2], Touch>,
 }
 
-struct Body {
-    handle: RigidBodyHandle,
+pub(crate) struct Body {
+    pub handle: RigidBodyHandle,
     settings: RigidBody,
     transform: Transform,
     velocity: Velocity,
 }
 
-struct Attached {
+pub(crate) struct Attached {
     handle: ColliderHandle,
     settings: Collider,
     mesh: Option<MeshRenderer>,
-    owner: Option<Entity>,
+    pub owner: Option<Entity>,
     pose: Pose,
     scale: Vec3,
 }
@@ -100,53 +102,72 @@ impl Physics {
         self.world.step();
     }
 
-    pub fn walk(
+    pub fn advance(
         &mut self,
         character: Entity,
-        feet: &mut Vec3,
-        motion: &mut CharacterMotion,
-        input: &CharacterInput,
+        body: &mut CharacterBody,
+        intent: &PlayerIntent,
+        steered: bool,
         dt: f32,
     ) {
         let Some(walker) = self.walkers.get(&character) else {
             return;
         };
-        let middle = *feet + Vec3::Y * Walker::middle(&walker.settings);
-        self.world.bodies[walker.body].set_position(pose(middle, glam::Quat::IDENTITY), true);
-        *feet += walker.step(&mut self.world, input, motion, dt);
+        if self.follows {
+            let middle = body.feet + Vec3::Y * Walker::middle(&walker.settings);
+            self.world.bodies[walker.body].set_position(pose(middle, glam::Quat::IDENTITY), true);
+        }
+        let moved = if steered {
+            walker.glide(&mut self.world, &mut body.motion, dt)
+        } else {
+            let input = intent.character();
+            let aim = intent.aims.then_some(intent.input.yaw);
+            walker.turn(&mut body.rotation, &input, aim, dt);
+            walker.walk(&mut self.world, &input, &mut body.motion, dt)
+        };
+        body.feet += moved;
+        if !self.follows {
+            let rigid = &mut self.world.bodies[walker.body];
+            rigid.set_next_kinematic_translation(rigid.translation() + to_rapier(moved));
+        }
+    }
+
+    pub fn characters(&self) -> Vec<Entity> {
+        self.walkers.keys().copied().collect()
+    }
+
+    pub fn gravity(&self) -> f32 {
+        -from_rapier(self.world.gravity).y
     }
 
     pub fn step(&mut self, world: &mut World, assets: &Assets, dt: f32) -> Contacts {
+        self.prepare(world, assets);
+        let actions = Rc::new(Actions::default());
+        for character in self.characters() {
+            let Some((mut body, intent)) = own_intent(world, character, &actions) else {
+                continue;
+            };
+            let steered = BuiltIn.steer(world, character, &mut body, &intent, dt);
+            self.advance(character, &mut body, &intent, steered, dt);
+            body.write(world, character);
+        }
+        self.finish(world, dt)
+    }
+
+    pub fn prepare(&mut self, world: &mut World, assets: &Assets) {
         self.remove_old(world);
         self.update_bodies(world);
         self.update_colliders(world, assets);
         self.update_walkers(world);
-        let touched = Touched::default();
-        self.move_walkers(world, dt);
+    }
 
+    pub fn finish(&mut self, world: &mut World, dt: f32) -> Contacts {
+        let touched = Touched::default();
         self.world.integration_parameters.dt = dt;
         self.world.step_with_events(&(), &touched);
         let contacts = self.contacts(touched.0.into_inner().unwrap_or_default());
         self.write_back(world);
         contacts
-    }
-
-    pub fn look(
-        &self,
-        from: Vec3,
-        direction: Vec3,
-        distance: f32,
-        ignore: Entity,
-    ) -> Option<(Entity, f32)> {
-        let direction = direction.try_normalize()?;
-        let ignored = |_: ColliderHandle, collider: &rapier3d::prelude::Collider| {
-            entity_of(collider) != ignore
-        };
-        let filter = QueryFilter::default().exclude_sensors().predicate(&ignored);
-        let ray = Ray::new(to_rapier(from), to_rapier(direction));
-        let queries = self.world.query_pipeline_with_filter(filter);
-        let (collider, distance) = queries.cast_ray(&ray, distance, true)?;
-        Some((entity_of(&self.world.colliders[collider]), distance))
     }
 
     fn remove_old(&mut self, world: &World) {
@@ -425,26 +446,6 @@ impl Physics {
         }
     }
 
-    fn move_walkers(&mut self, world: &World, dt: f32) {
-        for (&entity, walker) in &self.walkers {
-            if world.has::<Paused>(entity) {
-                continue;
-            }
-            let input = world.get::<CharacterInput>(entity).map(|input| *input);
-            let Some(mut motion) = world.get_mut::<CharacterMotion>(entity) else {
-                continue;
-            };
-            let input = input.unwrap_or_default();
-            let moved = walker.step(&mut self.world, &input, &mut motion, dt);
-            let body = &mut self.world.bodies[walker.body];
-            let target = body.translation() + to_rapier(moved);
-            body.set_next_kinematic_translation(target);
-            if let Some(mut transform) = world.get_mut::<Transform>(entity) {
-                transform.translation += moved;
-            }
-        }
-    }
-
     fn write_back(&mut self, world: &World) {
         for (&entity, body) in &mut self.bodies {
             let rigid = &self.world.bodies[body.handle];
@@ -529,7 +530,22 @@ impl Physics {
     }
 }
 
-fn entity_of(collider: &rapier3d::prelude::Collider) -> Entity {
+pub fn own_intent(
+    world: &World,
+    character: Entity,
+    actions: &Rc<Actions>,
+) -> Option<(CharacterBody, PlayerIntent)> {
+    if world.has::<Paused>(character) {
+        return None;
+    }
+    let body = CharacterBody::read(world, character)?;
+    let input = world.get::<CharacterInput>(character);
+    let input = input.map(|input| *input).unwrap_or_default();
+    let intent = PlayerIntent::from_character(actions.clone(), &input, body.rotation);
+    Some((body, intent))
+}
+
+pub(crate) fn entity_of(collider: &rapier3d::prelude::Collider) -> Entity {
     Entity::from_bits(collider.user_data as u64)
 }
 

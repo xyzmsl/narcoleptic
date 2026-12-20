@@ -19,17 +19,25 @@ use narcoleptic_assets::Assets;
 use narcoleptic_ecs::World;
 use narcoleptic_scene::update_transforms;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mouse {
+    #[default]
+    Drag,
+    Look,
+    Pointer,
+}
+
 pub trait Game {
     fn assets(&self) -> Rc<Assets>;
 
     fn tick(&mut self, world: &mut World, dt: f32);
 
-    fn update(&mut self, world: &World, dt: f32, input: &Input);
+    fn update(&mut self, world: &mut World, dt: f32, alpha: f32, input: &Input);
 
     fn frame(&self, world: &World, alpha: f32) -> Frame;
 
-    fn wants_mouse(&self) -> bool {
-        false
+    fn mouse(&self) -> Mouse {
+        Mouse::Drag
     }
 
     fn time_scale(&self) -> f32 {

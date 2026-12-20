@@ -541,17 +541,21 @@ fn limits(place: &Place, degrees: bool) -> RangeInclusive<f32> {
     match (place.component, place.field) {
         ("SoundSource" | "Music", "volume") => 0.0..=4.0,
         ("Character" | "PointLight" | "Sun" | "SoundSource", _) => 0.0..=f32::MAX,
-        ("Collider", _) => 0.0..=f32::MAX,
+        ("Collider", _) | ("PlayerCamera", "distance") => 0.0..=f32::MAX,
+        ("PlayerCamera", "pitch") => -90.0..=0.0,
+        ("PlayerCamera", "yaw") => -360.0..=360.0,
         _ => f32::MIN..=f32::MAX,
     }
 }
 
 fn unit(place: &Place) -> &'static str {
     match place.field {
-        "fov_y" | "max_slope" => "°",
+        "fov_y" | "max_slope" | "yaw" | "pitch" => "°",
         "degrees_per_second" => "°/s",
         "walk_speed" | "run_speed" => " m/s",
-        "range" | "radius" | "height" | "jump_height" | "step_height" | "Sphere" => " m",
+        "range" | "radius" | "height" | "jump_height" | "step_height" | "Sphere" | "distance" => {
+            " m"
+        }
         "mass" => " kg",
         "density" => " kg/m³",
         "lux" => " lx",

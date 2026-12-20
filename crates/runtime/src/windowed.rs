@@ -19,12 +19,13 @@ use winit::{
     window::{CursorGrabMode, Fullscreen, Window, WindowId},
 };
 
-use crate::{Game, Input, gamepad::Gamepads, overlay::Overlay, run_ticks};
+use crate::{Game, Input, Mouse, gamepad::Gamepads, overlay::Overlay, run_ticks};
 
 const MAX_CATCH_UP: u32 = 8;
 const MAX_FRAME_TIME: f32 = 0.1;
 const RETRY_DELAY: Duration = Duration::from_millis(50);
 const PIXELS_PER_STEP: f32 = 50.0;
+const ESCAPE_TIME: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Clone)]
 pub struct WindowOptions {
@@ -47,6 +48,8 @@ pub fn run(game: impl Game + 'static, mut world: World, options: WindowOptions) 
         input: Input::default(),
         gamepads: Gamepads::new(),
         focused: true,
+        recapture: false,
+        escaped: None,
         view: None,
         totals: Totals::default(),
         error: None,
@@ -140,6 +143,8 @@ struct App<G> {
     input: Input,
     gamepads: Gamepads,
     focused: bool,
+    recapture: bool,
+    escaped: Option<Instant>,
     view: Option<View>,
     totals: Totals,
     error: Option<anyhow::Error>,
@@ -202,14 +207,18 @@ impl<G: Game> App<G> {
         view.last_frame = started;
         view.keep_pointer_inside();
         self.gamepads.update(&mut self.input, self.focused);
+        let alpha = self.clock.alpha();
         self.game
-            .update(&self.world, dt.min(MAX_FRAME_TIME), &self.input);
+            .update(&mut self.world, dt.min(MAX_FRAME_TIME), alpha, &self.input);
         self.input.end_frame();
+        self.follow_mouse_use();
 
+        let Some(view) = &mut self.view else {
+            return Ok(());
+        };
         let ui = view
             .overlay
             .run(&view.window, &mut self.game, &mut self.world);
-        let alpha = self.clock.alpha();
         let frame = self.game.frame(&self.world, alpha);
         if let Some(title) = self.game.title()
             && title != self.options.title
@@ -262,6 +271,23 @@ impl<G: Game> App<G> {
         }
     }
 
+    fn follow_mouse_use(&mut self) {
+        match self.game.mouse() {
+            Mouse::Pointer => {
+                let escaped = self.escaped.take();
+                let just_escaped = escaped.is_some_and(|at| at.elapsed() < ESCAPE_TIME);
+                self.recapture |= self.input.mouse_captured() || just_escaped;
+                self.set_captured(false);
+            }
+            Mouse::Look if self.recapture && self.focused => {
+                self.recapture = false;
+                self.set_captured(true);
+            }
+            Mouse::Look => {}
+            Mouse::Drag => self.recapture = false,
+        }
+    }
+
     fn on_input(&mut self, event: &WindowEvent) {
         let Some(view) = &mut self.view else { return };
         let is_mouse = matches!(
@@ -306,6 +332,9 @@ impl<G: Game> App<G> {
                     self.input.set_key(key, down);
                 }
                 if key == KeyCode::Escape && pressed {
+                    if self.input.mouse_captured() {
+                        self.escaped = Some(Instant::now());
+                    }
                     self.set_captured(false);
                 }
             }
@@ -314,16 +343,22 @@ impl<G: Game> App<G> {
                 if down && used_by_overlay {
                     return;
                 }
-                self.input.set_mouse_button(*button, down);
-                match button {
-                    MouseButton::Left if down && self.game.wants_mouse() => {
-                        self.set_captured(true);
+                match (self.game.mouse(), button) {
+                    (Mouse::Look, _) if down && !self.input.mouse_captured() => {
+                        if *button == MouseButton::Left {
+                            self.set_captured(true);
+                        }
+                        return;
                     }
-                    MouseButton::Right if !self.game.wants_mouse() => self.set_captured(down),
+                    (Mouse::Drag, MouseButton::Right) => self.set_captured(down),
                     _ => {}
                 }
+                self.input.set_mouse_button(*button, down);
             }
+            WindowEvent::CursorLeft { .. } => self.input.set_pointer(None),
             WindowEvent::CursorMoved { position, .. } => {
+                let place = Vec2::new(position.x as f32, position.y as f32);
+                self.input.set_pointer(Some(place));
                 if !self.input.mouse_captured() {
                     view.pointer = *position;
                 } else if let Some(hidden) = &mut view.hidden_pointer {

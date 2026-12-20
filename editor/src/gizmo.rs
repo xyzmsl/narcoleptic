@@ -412,6 +412,7 @@ mod tests {
         let camera = Camera {
             position,
             direction: (target - position).normalize(),
+            up: Vec3::Y,
             fov_y: 0.9,
             near: 0.05,
         };

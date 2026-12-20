@@ -44,6 +44,7 @@ pollster = "0.4"
 log = "0.4"
 env_logger = "0.11"
 anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 png = "0.18"
 serde = { version = "1", features = ["derive"] }
 ron = "0.12"

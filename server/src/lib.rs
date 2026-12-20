@@ -2,9 +2,10 @@ mod game;
 
 use std::path::PathBuf;
 
-pub use game::{GameEvent, GameServer, Spin, rules};
+pub use game::{GameEvent, GameServer, Spin, ToGame, rules};
 
 use narcoleptic_ecs::Registry;
+use narcoleptic_project::Project;
 
 pub fn registry() -> Registry {
     let mut registry = Registry::default();
@@ -22,4 +23,19 @@ pub fn data_folder() -> PathBuf {
         variable("XDG_DATA_HOME").or_else(|| Some(variable("HOME")?.join(".local/share")))
     };
     base.unwrap_or_default().join("narcoleptic")
+}
+
+pub fn saves_folder(project: &Project) -> PathBuf {
+    let name: String = project
+        .name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || "-_ ".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    data_folder().join("saves").join(name.trim())
 }

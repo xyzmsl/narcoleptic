@@ -20,4 +20,5 @@ ctrlc.workspace = true
 env_logger.workspace = true
 glam.workspace = true
 log.workspace = true
+postcard.workspace = true
 serde.workspace = true

@@ -40,6 +40,7 @@ impl FlyCamera {
         Camera {
             position: self.position,
             direction: self.direction(),
+            up: Vec3::Y,
             fov_y: self.fov_y,
             near: 0.05,
         }

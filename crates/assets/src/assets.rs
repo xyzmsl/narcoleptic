@@ -13,13 +13,14 @@ use std::{
 use anyhow::{Context, Result, ensure};
 
 use crate::{
-    Model,
+    Image, Model,
     cooked::{self, Loaded},
     gltf_model::load_gltf,
     shapes,
 };
 
 const COOKED_FOLDER: &str = ".cooked";
+const LARGEST_IMAGE: u32 = 4096;
 
 static GENERATIONS: AtomicU64 = AtomicU64::new(1);
 
@@ -182,6 +183,26 @@ impl Assets {
             Err(error) => log::warn!("could not save {}: {error:#}", cooked.display()),
         }
         Ok((model, sources))
+    }
+
+    pub fn image(&self, file: &str) -> Result<Image> {
+        let path = self.path(file)?;
+        let mut reader = image::ImageReader::open(&path)
+            .with_context(|| format!("could not open {}", path.display()))?
+            .with_guessed_format()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(LARGEST_IMAGE);
+        limits.max_image_height = Some(LARGEST_IMAGE);
+        reader.limits(limits);
+        let image = reader
+            .decode()
+            .with_context(|| format!("could not read {file}"))?
+            .into_rgba8();
+        Ok(Image {
+            width: image.width(),
+            height: image.height(),
+            pixels: image.into_raw(),
+        })
     }
 
     pub fn root(&self) -> &Path {

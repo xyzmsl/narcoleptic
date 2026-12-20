@@ -4,6 +4,7 @@ use std::{
     thread,
 };
 
+use narcoleptic_physics::{MOST_BUTTONS, MOST_STICKS};
 use narcoleptic_project::{MOST_PLAYERS, Project};
 use narcoleptic_runtime::{
     ButtonSource, Controls, Input, KeyCode, MouseButton, StickSource,
@@ -46,6 +47,7 @@ pub struct SettingsForm {
     pub problem: Option<String>,
     page: Page,
     waiting: Option<Waiting>,
+    new_action: String,
 }
 
 impl SettingsForm {
@@ -56,6 +58,7 @@ impl SettingsForm {
             problem: None,
             page: Page::Game,
             waiting: None,
+            new_action: String::new(),
         }
     }
 
@@ -214,12 +217,16 @@ impl SettingsForm {
 
     fn controls(&mut self, ui: &mut Ui) {
         let Self {
-            controls, waiting, ..
+            controls,
+            waiting,
+            new_action,
+            ..
         } = self;
+        let mut gone = None;
         let pressing = "Press a key…";
         grid(ui, "controls", |ui| {
             for (action, sources) in &mut controls.buttons {
-                row(ui, &words(action), "", |ui| {
+                action_row(ui, action, &mut gone, |ui| {
                     let mut removed = None;
                     for (i, source) in sources.iter().enumerate() {
                         let button = ui.small_button(format!("{} ✖", source.name()));
@@ -250,7 +257,7 @@ impl SettingsForm {
                 });
             }
             for (action, sources) in &mut controls.sticks {
-                row(ui, &words(action), "", |ui| {
+                action_row(ui, action, &mut gone, |ui| {
                     for (i, source) in sources.iter().enumerate() {
                         let StickSource::Keys {
                             up,
@@ -312,6 +319,41 @@ impl SettingsForm {
                 ui.checkbox(&mut controls.invert_y, "");
             });
         });
+        if let Some(action) = gone {
+            controls.buttons.remove(&action);
+            controls.sticks.remove(&action);
+            *waiting = None;
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let edit = egui::TextEdit::singleline(new_action).hint_text("New action");
+            ui.add(edit.desired_width(160.0));
+            let name = new_action.trim().to_owned();
+            let free = !controls.buttons.contains_key(&name)
+                && !controls.sticks.contains_key(&name)
+                && is_action(&name);
+            let hint = "Small letters, digits and _. Scripts use this name";
+            let button = egui::Button::new("Add a button");
+            let room = controls.buttons.len() < MOST_BUTTONS;
+            let added = ui.add_enabled(free && room, button).on_hover_text(hint);
+            if added.clicked() {
+                controls.buttons.insert(name.clone(), Vec::new());
+                new_action.clear();
+            }
+            let stick = egui::Button::new("Add a direction");
+            let room = controls.sticks.len() <= MOST_STICKS;
+            let added = ui.add_enabled(free && room, stick).on_hover_text(hint);
+            if added.clicked() {
+                let keys = StickSource::Keys {
+                    up: KeyCode::ArrowUp,
+                    left: KeyCode::ArrowLeft,
+                    down: KeyCode::ArrowDown,
+                    right: KeyCode::ArrowRight,
+                };
+                controls.sticks.insert(name, vec![keys]);
+                new_action.clear();
+            }
+        });
         ui.add_space(6.0);
         if ui.button("Use the default controls").clicked()
             && let Ok(default) = Controls::parse(DEFAULT_CONTROLS)
@@ -320,6 +362,32 @@ impl SettingsForm {
             *waiting = None;
         }
     }
+}
+
+const BUILT_IN: [&str; 8] = ["fly", "down", "jump", "look", "move", "run", "up", "use"];
+
+fn is_action(name: &str) -> bool {
+    let fits = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+    (1..=40).contains(&name.len()) && name.chars().all(fits)
+}
+
+fn action_row(
+    ui: &mut Ui,
+    action: &str,
+    gone: &mut Option<String>,
+    contents: impl FnOnce(&mut Ui),
+) {
+    row(
+        ui,
+        &words(action),
+        &format!("\"{action}\" in scripts"),
+        |ui| {
+            contents(ui);
+            if !BUILT_IN.contains(&action) && ui.small_button("Remove").clicked() {
+                *gone = Some(action.to_owned());
+            }
+        },
+    );
 }
 
 pub fn grid(ui: &mut Ui, name: &str, contents: impl FnOnce(&mut Ui)) {

@@ -1,9 +1,10 @@
-use std::path::PathBuf;
+use std::{net::SocketAddr, path::PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use editor::{
     Shell,
     export::{Order, System, export},
+    guests::{Guest, join},
 };
 use narcoleptic_ecs::World;
 use narcoleptic_project::Opened;
@@ -23,7 +24,13 @@ Exporting works without a window:
 
   --export FOLDER    put a game that runs on its own into FOLDER, then exit
   --for SYSTEMS      linux, windows or linux,windows (default: this system)
-  --server           include the dedicated server";
+  --server           include the dedicated server
+
+The editor uses these itself to test with several players:
+
+  --join ADDRESS     only play, in a game that runs on this computer
+  --guest N          which player this is (default: 2)
+  --lag MS           pretend that the round trip takes MS longer";
 
 #[derive(Debug, PartialEq)]
 struct Args {
@@ -33,6 +40,9 @@ struct Args {
     export: Option<PathBuf>,
     systems: Vec<System>,
     server: bool,
+    join: Option<SocketAddr>,
+    guest: u32,
+    lag: f32,
 }
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
@@ -43,6 +53,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
         export: None,
         systems: vec![System::here()],
         server: false,
+        join: None,
+        guest: 2,
+        lag: 0.0,
     };
     while let Some(arg) = args.next() {
         let mut value = || args.next().with_context(|| format!("{arg} needs a value"));
@@ -65,6 +78,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
                 parsed.systems = found.context("--for needs linux, windows or linux,windows")?;
             }
             "--server" => parsed.server = true,
+            "--join" => parsed.join = Some(value()?.parse().context("--join")?),
+            "--guest" => parsed.guest = value()?.parse().context("--guest")?,
+            "--lag" => parsed.lag = value()?.parse().context("--lag")?,
             _ if arg.starts_with('-') => bail!("unknown option {arg}\n\n{USAGE}"),
             _ => {
                 ensure!(parsed.project.is_none(), "only one project can be opened");
@@ -86,6 +102,15 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let args = parse(std::env::args().skip(1))?;
+    if let Some(address) = args.join {
+        return join(Guest {
+            game: args.project,
+            address,
+            number: args.guest,
+            lag: args.lag,
+            frames: args.frames,
+        });
+    }
     if let Some(to) = args.export {
         let order = Order {
             project: Opened::open_or_default(args.project.as_deref())?.folder,

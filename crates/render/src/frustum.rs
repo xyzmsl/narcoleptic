@@ -41,6 +41,7 @@ mod tests {
         let camera = Camera {
             position: Vec3::ZERO,
             direction: Vec3::X,
+            up: Vec3::Y,
             fov_y: 1.0,
             near: 0.1,
         };

@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 narcoleptic-assets.workspace = true
 narcoleptic-ecs.workspace = true
+narcoleptic-net.workspace = true
 narcoleptic-physics.workspace = true
 narcoleptic-runtime.workspace = true
 narcoleptic-project.workspace = true

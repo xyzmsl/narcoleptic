@@ -111,6 +111,7 @@ mod tests {
         let camera = Camera {
             position: Vec3::new(3.0, 2.0, -7.0),
             direction: Vec3::new(0.6, -0.2, 0.5).normalize(),
+            up: Vec3::Y,
             fov_y: 1.1,
             near: 0.1,
         };

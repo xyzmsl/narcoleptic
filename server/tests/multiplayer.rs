@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 use narcoleptic_assets::Assets;
 use narcoleptic_core::{FixedStep, TICK_RATE};
 use narcoleptic_ecs::{Entity, World};
@@ -141,11 +141,17 @@ fn range(values: &[f32]) -> (f32, f32) {
     })
 }
 
+const JUMP: u32 = 1;
+const RUN: u32 = 2;
+const USE: u32 = 4;
+
 fn walk(direction: Vec3) -> PlayerInput {
-    PlayerInput {
-        direction,
+    let mut input = PlayerInput {
+        heading: (-direction.x).atan2(-direction.z),
         ..Default::default()
-    }
+    };
+    input.set_stick(0, Vec2::Y * direction.length());
+    input
 }
 
 fn bad(seed: u64) -> Conditions {
@@ -200,11 +206,9 @@ fn two_people(server: &mut GameServer, now: &mut Duration) -> Vec<Person> {
 fn circle(tick: u32) -> PlayerInput {
     let angle = tick as f32 * std::f32::consts::TAU / 180.0;
     PlayerInput {
-        direction: Quat::from_rotation_y(angle) * Vec3::X,
-        jump: tick % 100 == 50,
-        run: false,
+        pressed: if tick % 100 == 50 { JUMP } else { 0 },
         yaw: angle,
-        ..Default::default()
+        ..walk(Quat::from_rotation_y(angle) * Vec3::X)
     }
 }
 
@@ -322,7 +326,7 @@ fn people_come_and_go() {
     let start = people[0].own();
     run(&mut server, &mut people, &mut now, 6.0, |i, _| {
         PlayerInput {
-            run: true,
+            held: RUN,
             ..walk(if i == 0 { Vec3::X } else { Vec3::ZERO })
         }
     });
@@ -533,7 +537,7 @@ fn doors_and_coins_work_for_everyone() {
     place(&mut server, other, Vec3::new(-7.8, 0.0, -2.0));
     place(&mut server, player, Vec3::new(-6.5, 0.0, 0.0));
     let face = |interact| PlayerInput {
-        interact,
+        pressed: if interact { USE } else { 0 },
         ..Default::default()
     };
     run(&mut server, &mut people, &mut now, 0.5, |_, _| face(false));

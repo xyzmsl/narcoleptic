@@ -9,9 +9,10 @@ use narcoleptic_assets::Assets;
 use narcoleptic_ecs::World;
 use narcoleptic_project::{MOST_PLAYERS, PROJECT_FILE, Project, write_whole};
 use narcoleptic_runtime::{
-    FlyCamera, Frame, Game, Input,
+    FlyCamera, Frame, Game, Input, Mouse,
     egui::{self, RichText, Ui},
 };
+use narcoleptic_scene::CameraView;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -66,6 +67,7 @@ struct NewProject {
     name: String,
     parent: String,
     start: Start,
+    view: CameraView,
     players: u32,
     gravity: f32,
 }
@@ -204,7 +206,8 @@ impl Shell {
                     None => Some(NewProject {
                         name: "My game".into(),
                         parent: self.projects.display().to_string(),
-                        start: Start::FirstPerson,
+                        start: Start::Basic,
+                        view: CameraView::FirstPerson,
                         players: 4,
                         gravity: Project::default().gravity,
                     }),
@@ -274,6 +277,19 @@ impl Shell {
                     }
                 });
                 ui.end_row();
+                let hint = "Where players see the game from";
+                row(ui, "Camera", hint, |ui| {
+                    ui.add_enabled_ui(new.start.has_a_choice_of_view(), |ui| {
+                        for (view, name) in [
+                            (CameraView::FirstPerson, "First person"),
+                            (CameraView::ThirdPerson, "Third person"),
+                            (CameraView::TopDown, "From above"),
+                            (CameraView::Side, "From the side"),
+                        ] {
+                            ui.selectable_value(&mut new.view, view, name);
+                        }
+                    });
+                });
                 row(ui, "Players", "How many can play together", |ui| {
                     ui.add(egui::Slider::new(&mut new.players, 1..=MOST_PLAYERS));
                 });
@@ -293,6 +309,7 @@ impl Shell {
                         folder: folder.clone(),
                         name: new.name.clone(),
                         start: new.start,
+                        view: new.view,
                         players: new.players,
                         gravity: new.gravity,
                     });
@@ -360,9 +377,9 @@ impl Game for Shell {
         }
     }
 
-    fn update(&mut self, world: &World, dt: f32, input: &Input) {
+    fn update(&mut self, world: &mut World, dt: f32, alpha: f32, input: &Input) {
         if let Some(editor) = &mut self.editor {
-            editor.update(world, dt, input);
+            editor.update(world, dt, alpha, input);
         }
     }
 
@@ -376,10 +393,9 @@ impl Game for Shell {
         }
     }
 
-    fn wants_mouse(&self) -> bool {
-        self.editor
-            .as_ref()
-            .is_some_and(|editor| editor.wants_mouse())
+    fn mouse(&self) -> Mouse {
+        let editor = self.editor.as_ref();
+        editor.map_or(Mouse::Drag, |editor| editor.mouse())
     }
 
     fn screen_ui(&mut self, world: &mut World, ui: &mut Ui) {

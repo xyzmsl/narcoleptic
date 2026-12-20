@@ -54,8 +54,37 @@ impl Sim {
         input.direction = direction;
     }
 
+    fn look(
+        &self,
+        from: Vec3,
+        direction: Vec3,
+        distance: f32,
+        not: Entity,
+    ) -> Option<(Entity, f32)> {
+        let hit = self
+            .physics
+            .cast(&ray(from, direction, distance, &|e| e == not))?;
+        Some((hit.entity, hit.distance))
+    }
+
     fn at(&self, entity: Entity) -> Vec3 {
         self.world.get::<Transform>(entity).unwrap().translation
+    }
+}
+
+fn ray<'a>(
+    from: Vec3,
+    direction: Vec3,
+    distance: f32,
+    ignored: &'a dyn Fn(Entity) -> bool,
+) -> Cast<'a> {
+    Cast {
+        from,
+        direction,
+        distance,
+        radius: 0.0,
+        ignored,
+        past: None,
     }
 }
 
@@ -416,15 +445,16 @@ fn a_follower_predicts_walking_exactly() {
             }
         }
         follower.follow(&mut copy, &sim.assets);
-        let mut feet = sim.at(walker);
-        let mut motion = *sim.world.get::<CharacterMotion>(walker).unwrap();
+        let mut body = Body::read(&sim.world, walker).unwrap();
         for tick in start..start + 12 {
-            follower.walk(copies[&walker], &mut feet, &mut motion, &inputs(tick), DT);
+            let intent =
+                PlayerIntent::from_character(Default::default(), &inputs(tick), Quat::IDENTITY);
+            follower.advance(copies[&walker], &mut body, &intent, false, DT);
             sim.world.insert(walker, inputs(tick));
             sim.run(DT);
         }
-        assert_eq!(feet, sim.at(walker), "after {start}");
-        assert_eq!(motion, *sim.world.get::<CharacterMotion>(walker).unwrap());
+        let expected = Body::read(&sim.world, walker).unwrap();
+        assert_eq!(body, expected, "after {start}");
         for entity in crates {
             let seen = copy.get::<Transform>(copies[&entity]).unwrap().translation;
             assert!(seen.distance(sim.at(entity)) < 0.01, "only moves when told");
@@ -496,12 +526,12 @@ fn looking_finds_the_first_solid_thing() {
     sim.world.get_mut::<Collider>(zone).unwrap().sensor = true;
     sim.run(DT);
     let eyes = Vec3::Y * 1.5;
-    let (seen, distance) = sim.physics.look(eyes, Vec3::X, 2.5, walker).unwrap();
+    let (seen, distance) = sim.look(eyes, Vec3::X, 2.5, walker).unwrap();
     assert_eq!(seen, near_thing);
     near(distance, 1.5, 0.01);
-    assert!(sim.physics.look(eyes, Vec3::X, 1.0, walker).is_none());
-    assert!(sim.physics.look(eyes, Vec3::NEG_X, 2.5, walker).is_none());
-    assert!(sim.physics.look(eyes, Vec3::ZERO, 2.5, walker).is_none());
+    assert!(sim.look(eyes, Vec3::X, 1.0, walker).is_none());
+    assert!(sim.look(eyes, Vec3::NEG_X, 2.5, walker).is_none());
+    assert!(sim.look(eyes, Vec3::ZERO, 2.5, walker).is_none());
 }
 
 #[test]
@@ -571,9 +601,7 @@ fn a_changed_model_changes_the_collider() {
         },
     ));
     let height = |sim: &Sim| {
-        let found = sim
-            .physics
-            .look(Vec3::Y * 10.0, Vec3::NEG_Y, 20.0, Entity::NONE);
+        let found = sim.look(Vec3::Y * 10.0, Vec3::NEG_Y, 20.0, Entity::NONE);
         10.0 - found.unwrap().1
     };
     sim.run(0.1);
@@ -581,4 +609,161 @@ fn a_changed_model_changes_the_collider() {
     sim.assets.add_model("slab", slab(3.0));
     sim.run(0.1);
     near(height(&sim), 3.0, 0.01);
+}
+
+#[test]
+fn casts_describe_what_they_hit() {
+    let mut sim = Sim::new();
+    let wall = sim.solid(Vec3::new(5.0, 1.0, 0.0), Vec3::new(1.0, 2.0, 1.0));
+    sim.run(DT);
+    let nothing = |_| false;
+    let from = Vec3::Y;
+    let thin = ray(from, Vec3::X * 3.0, 10.0, &nothing);
+    let hit = sim.physics.cast(&thin).unwrap();
+    assert_eq!(hit.entity, wall);
+    assert!(hit.position.distance(Vec3::new(4.5, 1.0, 0.0)) < 1e-3);
+    assert!(hit.normal.distance(Vec3::NEG_X) < 1e-3);
+
+    let beside = Vec3::new(0.0, 1.0, 0.7);
+    assert!(
+        sim.physics
+            .cast(&ray(beside, Vec3::X, 10.0, &nothing))
+            .is_none()
+    );
+    let thick = Cast {
+        radius: 0.4,
+        ..ray(Vec3::Y, Vec3::X, 10.0, &nothing)
+    };
+    let hit = sim.physics.cast(&thick).unwrap();
+    near(hit.distance, 4.1, 0.01);
+    assert!(hit.normal.distance(Vec3::NEG_X) < 1e-3, "{}", hit.normal);
+    near(hit.position.x, 4.5, 0.01);
+    let wide = Cast {
+        from: beside,
+        ..thick
+    };
+    assert!(sim.physics.cast(&wide).is_some());
+}
+
+#[test]
+fn near_things_are_found_in_order() {
+    let mut sim = Sim::new();
+    let far = sim.crate_at(Vec3::new(3.0, 0.5, 0.0));
+    let close = sim.crate_at(Vec3::new(-1.5, 0.5, 0.0));
+    let someone = sim.character(Vec3::new(0.0, 0.0, 2.0));
+    let wide = sim.solid(Vec3::new(0.0, 0.5, -20.0), Vec3::new(1.0, 1.0, 38.0));
+    sim.run(DT);
+    let floor = sim.world.entities().next().unwrap();
+    let find = |radius| {
+        let found = sim
+            .physics
+            .near(Vec3::Y * 0.5, radius, &|e| e == floor, None);
+        found
+            .into_iter()
+            .map(|(entity, _)| entity)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(find(4.0), [close, wide, someone, far]);
+    assert_eq!(find(1.2), [close, wide]);
+    assert!(find(0.5).is_empty());
+}
+
+#[test]
+fn the_past_can_be_searched() {
+    let mut sim = Sim::new();
+    let runner = sim.character(Vec3::new(5.0, 0.0, -2.0));
+    let body = sim.crate_at(Vec3::new(8.0, 0.5, 0.0));
+    let hand = sim.world.spawn((
+        Transform::from_translation(Vec3::Y * 2.0),
+        a_box(Vec3::splat(0.4)),
+        Parent(body),
+    ));
+    let wall = sim.solid(Vec3::new(12.0, 1.0, 0.0), Vec3::new(1.0, 8.0, 30.0));
+    sim.walk(runner, Vec3::Z);
+    let mut history = History::default();
+    let mut places = Vec::new();
+    for tick in 1..=60 {
+        sim.run(DT);
+        sim.physics.remember(&mut history, tick);
+        places.push(sim.at(runner));
+    }
+    sim.world.get_mut::<Transform>(body).unwrap().translation.z = 10.0;
+    sim.run(DT);
+    sim.physics.remember(&mut history, 61);
+
+    let cast = |tick: f64, from: Vec3, radius: f32| {
+        let past = history.at(tick);
+        let nothing = |_| false;
+        let hit = sim.physics.cast(&Cast {
+            past: past.as_ref(),
+            radius,
+            ..ray(from, Vec3::X, 20.0, &nothing)
+        });
+        hit.map(|hit| hit.entity)
+    };
+    for tick in [30.0_f64, 41.5, 60.0] {
+        let before = places[tick as usize - 1];
+        let after = places[(tick.ceil() as usize - 1).min(59)];
+        let at = Vec3::new(0.0, 1.0, (before.z + after.z) * 0.5);
+        for radius in [0.0, 0.1] {
+            assert_eq!(cast(tick, at, radius), Some(runner), "{tick}");
+        }
+    }
+    let old = Vec3::new(0.0, 1.0, places[29].z);
+    assert_ne!(cast(61.0, old, 0.0), Some(runner));
+    let line = Vec3::new(0.0, 0.5, 0.0);
+    assert_eq!(cast(60.0, line, 0.0), Some(body));
+    assert_eq!(cast(62.0, line, 0.0), Some(wall));
+    assert_eq!(cast(60.0, Vec3::new(0.0, 2.5, 0.0), 0.0), Some(hand));
+    assert_eq!(cast(62.0, Vec3::new(0.0, 2.5, 0.0), 0.0), Some(wall));
+    let past = history.at(30.0).unwrap();
+    let found = sim
+        .physics
+        .near(old.with_x(5.0), 0.5, &|_| false, Some(&past));
+    assert!(found.iter().any(|(entity, _)| *entity == runner));
+    let found = sim.physics.near(old.with_x(5.0), 0.5, &|_| false, None);
+    assert!(found.iter().all(|(entity, _)| *entity != runner));
+}
+
+#[test]
+fn a_steered_character_moves_by_its_velocity() {
+    let mut sim = Sim::new();
+    sim.solid(Vec3::new(5.0, 2.0, 0.0), Vec3::new(1.0, 4.0, 8.0));
+    let walker = sim.character(Vec3::ZERO);
+    sim.run(0.2);
+    let mut body = Body::read(&sim.world, walker).unwrap();
+    let mut follower = Physics::follower();
+    follower.follow(&mut sim.world, &sim.assets);
+    let intent = PlayerIntent::default();
+    for tick in 0..120 {
+        body.motion.velocity.x = 6.0;
+        body.motion.velocity.y = match (tick, body.motion.grounded) {
+            (10, _) => 5.0,
+            (_, true) => 0.0,
+            _ => body.motion.velocity.y - 9.81 * DT,
+        };
+        follower.advance(walker, &mut body, &intent, true, DT);
+        if tick == 20 {
+            near(body.feet.x, 2.1, 0.01);
+            assert!(body.feet.y > 0.5 && !body.motion.grounded);
+        }
+    }
+    assert!(body.motion.grounded && body.feet.y < 0.05);
+    near(body.feet.x, 4.5 - 0.35 - 0.02, 0.02);
+}
+
+#[test]
+fn characters_can_turn_to_where_they_walk() {
+    let mut sim = Sim::new();
+    let walker = sim.character(Vec3::ZERO);
+    sim.world.get_mut::<Character>(walker).unwrap().faces = Facing::Movement;
+    sim.walk(walker, Vec3::X);
+    sim.run(DT);
+    let forward = |sim: &Sim| sim.world.get::<Transform>(walker).unwrap().rotation * Vec3::NEG_Z;
+    assert!(forward(&sim).distance(Vec3::X) > 0.5, "not at once");
+    sim.run(0.5);
+    assert!(forward(&sim).distance(Vec3::X) < 1e-3);
+    sim.walk(walker, Vec3::ZERO);
+    sim.run(0.5);
+    assert!(forward(&sim).distance(Vec3::X) < 1e-3);
 }

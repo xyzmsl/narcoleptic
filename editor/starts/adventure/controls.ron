@@ -1,0 +1,24 @@
+(
+    mouse_sensitivity: 0.0022,
+    stick_speed: 3.0,
+    dead_zone: 0.15,
+    invert_y: false,
+
+    buttons: {
+        "jump": [Key(Space), Pad(South)],
+        "dash": [Key(ShiftLeft), Pad(East)],
+        "fire": [Mouse(Left), Pad(RightTrigger2)],
+        "aim": [Mouse(Right), Pad(LeftTrigger2)],
+        "use": [Key(KeyE), Pad(West)],
+        "bag": [Key(KeyB), Pad(DPadUp)],
+        "menu": [Key(Escape), Pad(Start)],
+        "run": [Key(ControlLeft)],
+        "fly": [Key(KeyF)],
+        "up": [Key(KeyR), Pad(RightTrigger)],
+        "down": [Key(KeyQ), Pad(LeftTrigger)],
+    },
+    sticks: {
+        "move": [Keys(up: KeyW, left: KeyA, down: KeyS, right: KeyD), LeftStick],
+        "look": [RightStick],
+    },
+)

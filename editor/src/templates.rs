@@ -7,11 +7,12 @@ use narcoleptic_scene::{
     SoundSource, Sun, Transform,
 };
 
-pub const NOT_ADDABLE: [&str; 6] = [
+pub const NOT_ADDABLE: [&str; 7] = [
     "Name",
     "Parent",
     "CharacterInput",
     "CharacterMotion",
+    "CharacterState",
     "LooksAt",
     "Velocity",
 ];
