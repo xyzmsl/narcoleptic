@@ -51,10 +51,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
 }
 
 fn main() -> Result<()> {
-    env_logger::Builder::from_env(
-        env_logger::Env::default()
-            .default_filter_or("warn,server=info,narcoleptic_assets=info,narcoleptic_net=info"),
-    )
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(
+        "warn,server=info,narcoleptic_assets=info,narcoleptic_net=info,narcoleptic_script=info",
+    ))
     .init();
     if std::env::args().any(|arg| arg == "--help" || arg == "-h") {
         println!("{USAGE}");

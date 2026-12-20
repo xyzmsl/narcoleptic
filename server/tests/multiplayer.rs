@@ -14,11 +14,11 @@ use std::{
 use glam::{Quat, Vec3};
 use narcoleptic_assets::Assets;
 use narcoleptic_core::{FixedStep, TICK_RATE};
-use narcoleptic_ecs::World;
+use narcoleptic_ecs::{Entity, World};
 use narcoleptic_net::*;
 use narcoleptic_physics::Character;
-use narcoleptic_scene::{Name, Transform};
-use server::{GameServer, registry};
+use narcoleptic_scene::{Data, Datum, LooksAt, Name, Transform, Usable};
+use server::{GameEvent, GameServer, registry};
 
 const DT: f32 = 1.0 / TICK_RATE as f32;
 const LANDING: f32 = 0.2;
@@ -203,6 +203,7 @@ fn circle(tick: u32) -> PlayerInput {
         jump: tick % 100 == 50,
         run: false,
         yaw: angle,
+        ..Default::default()
     }
 }
 
@@ -510,4 +511,123 @@ fn two_clients_play_over_a_real_network_connection() {
         assert!(lost > 5 && passed > 500, "{lost} of {passed} lost");
     }
     let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn doors_and_coins_work_for_everyone() {
+    let mut server = demo();
+    let mut now = Duration::ZERO;
+    let mut people = two_people(&mut server, &mut now);
+    let door = entity(&server.world, "House door");
+    let player = server.players().next().unwrap();
+    let other = server.players().nth(1).unwrap();
+
+    let place = |server: &mut GameServer, player, at: Vec3| {
+        server
+            .world
+            .get_mut::<Transform>(player)
+            .unwrap()
+            .translation = at;
+    };
+    place(&mut server, other, Vec3::new(-7.8, 0.0, -2.0));
+    place(&mut server, player, Vec3::new(-6.5, 0.0, 0.0));
+    let face = |interact| PlayerInput {
+        interact,
+        ..Default::default()
+    };
+    run(&mut server, &mut people, &mut now, 0.5, |_, _| face(false));
+    let angle = |world: &World| {
+        let turn = find(world, "House door").unwrap().rotation;
+        turn.to_euler(glam::EulerRot::YXZ).0.to_degrees()
+    };
+    run(&mut server, &mut people, &mut now, 0.5, |_, tick| {
+        face(tick == 0)
+    });
+    assert_eq!(angle(&server.world), 0.0, "the door is out of reach");
+    assert_eq!(
+        people[0]
+            .world
+            .get::<LooksAt>(people[0].client.player().unwrap())
+            .unwrap()
+            .0,
+        Entity::NONE
+    );
+
+    run(&mut server, &mut people, &mut now, 0.6, |i, _| {
+        walk(if i == 0 { Vec3::NEG_Z } else { Vec3::ZERO })
+    });
+    run(&mut server, &mut people, &mut now, 0.5, |_, _| face(false));
+    for (i, person) in people.iter().enumerate() {
+        let own = person.client.player().unwrap();
+        let seen = person.world.get::<LooksAt>(own).unwrap().0;
+        assert_eq!(
+            person
+                .world
+                .get::<Name>(seen)
+                .is_some_and(|name| name.0 == "House door"),
+            i == 0
+        );
+    }
+    assert_eq!(coins(&server.world, player), 1.0, "one coin is on the way");
+    assert!(find(&server.world, "Coin 4").is_none());
+    assert_eq!(server.world.get::<Usable>(door).unwrap().0, "Open");
+
+    let mut sounds = Vec::new();
+    people
+        .iter_mut()
+        .for_each(|person| while person.client.next_event::<GameEvent>().is_some() {});
+    run(&mut server, &mut people, &mut now, 1.2, |i, tick| {
+        face(i == 0 && tick == 0)
+    });
+    assert!(
+        (angle(&server.world) - 95.0).abs() < 0.1,
+        "{}",
+        angle(&server.world)
+    );
+    assert_eq!(server.world.get::<Usable>(door).unwrap().0, "Close");
+    for person in &mut people {
+        assert!((angle(&person.world) - 95.0).abs() < 0.1);
+        assert!(find(&person.world, "Coin 4").is_none());
+        while let Some(event) = person.client.next_event::<GameEvent>() {
+            if let GameEvent::Sound { file, .. } = event {
+                sounds.push(file);
+            }
+        }
+        let mut richest: f64 = 0.0;
+        person.world.each::<(&Character, &Data)>(|_, (_, data)| {
+            if let Some(Datum::Number(coins)) = data.0.get("coins") {
+                richest = richest.max(*coins);
+            }
+        });
+        assert_eq!(richest, 1.0);
+    }
+    assert_eq!(sounds, ["sounds/door.wav"; 2]);
+
+    run(&mut server, &mut people, &mut now, 1.6, |i, _| {
+        walk(if i == 0 { Vec3::NEG_Z } else { Vec3::ZERO })
+    });
+    let inside = server.world.get::<Transform>(player).unwrap().translation;
+    assert!(inside.z < -6.0, "walked through the open door: {inside}");
+    assert_eq!(server.script_problem(), None);
+}
+
+fn entity(world: &World, wanted: &str) -> Entity {
+    let mut found = Entity::NONE;
+    world.each::<(&Name,)>(|entity, (name,)| {
+        if name.0 == wanted {
+            found = entity;
+        }
+    });
+    assert_ne!(found, Entity::NONE, "{wanted}");
+    found
+}
+
+fn coins(world: &World, player: Entity) -> f64 {
+    match world
+        .get::<Data>(player)
+        .and_then(|data| data.0.get("coins").cloned())
+    {
+        Some(Datum::Number(coins)) => coins,
+        _ => 0.0,
+    }
 }

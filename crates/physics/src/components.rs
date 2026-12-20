@@ -42,6 +42,7 @@ pub struct Collider {
     pub friction: f32,
     pub restitution: f32,
     pub density: f32,
+    pub sensor: bool,
 }
 
 impl Default for Collider {
@@ -52,6 +53,7 @@ impl Default for Collider {
             friction: 0.6,
             restitution: 0.1,
             density: 200.0,
+            sensor: false,
         }
     }
 }

@@ -3,7 +3,7 @@ use narcoleptic_ecs::{ComponentInfo, Registry};
 use narcoleptic_physics::CharacterInput;
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 pub const MAX_DATAGRAM: usize = 1100;
 pub const MAX_INPUTS_PER_PACKET: usize = 30;
 
@@ -11,13 +11,15 @@ pub const MAX_INPUTS_PER_PACKET: usize = 30;
 pub struct PlayerInput {
     pub direction: Vec3,
     pub yaw: f32,
+    pub pitch: f32,
     pub run: bool,
     pub jump: bool,
+    pub interact: bool,
 }
 
 impl PlayerInput {
     pub fn is_valid(&self) -> bool {
-        self.direction.is_finite() && self.yaw.is_finite()
+        self.direction.is_finite() && self.yaw.is_finite() && self.pitch.is_finite()
     }
 
     pub fn character(&self) -> CharacterInput {

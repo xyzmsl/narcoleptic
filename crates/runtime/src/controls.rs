@@ -43,6 +43,19 @@ impl Controls {
         Ok(ron::from_str(text)?)
     }
 
+    pub fn key_for(&self, action: &str) -> Option<String> {
+        self.sources(&self.buttons, action)
+            .iter()
+            .find_map(|source| match source {
+                ButtonSource::Key(key) => Some(format!("{key:?}")),
+                _ => None,
+            })
+            .map(|key| {
+                let short = key.strip_prefix("Key").or(key.strip_prefix("Digit"));
+                short.unwrap_or(&key).to_owned()
+            })
+    }
+
     pub fn held(&self, input: &Input, action: &str) -> bool {
         self.sources(&self.buttons, action)
             .iter()
@@ -159,6 +172,9 @@ pub(crate) mod tests {
             assert!(!controls.held(&input, "jump") && controls.pressed(&input, "jump"));
         }
         assert!(!controls.held(&Input::default(), "no such action"));
+        assert_eq!(controls.key_for("up").as_deref(), Some("E"));
+        assert_eq!(controls.key_for("jump").as_deref(), Some("Space"));
+        assert_eq!(controls.key_for("no such action"), None);
     }
 
     #[test]

@@ -338,6 +338,7 @@
             "Character": (),
             "MeshRenderer": (file: "player.glb", mesh: "Player"),
             "Name": "Player",
+            "Scripts": ["scripts/player.client.luau"],
             "Transform": (translation: (3.0, 0.0, 7.5), rotation: (0.0, 0.1305, 0.0, 0.9914)),
         },
         56: {
@@ -413,6 +414,45 @@
             "Name": "Pyramid 10",
             "RigidBody": (),
             "Transform": (translation: (-6.0, 3.5, 7.0)),
+        },
+        67: {
+            "Collider": (shape: Box((0.98, 2.44, 0.06)), offset: (0.5, 1.24, 0.0)),
+            "MeshRenderer": (file: "props.glb", mesh: "Door"),
+            "Name": "House door",
+            "RigidBody": (kind: Kinematic),
+            "Scripts": ["scripts/door.luau"],
+            "Transform": (translation: (-7.0, 0.0, -4.0)),
+            "Usable": "Open",
+        },
+        68: {
+            "Collider": (shape: Sphere(0.45), sensor: true),
+            "Name": "Coin 1",
+            "Scripts": ["scripts/coin.luau", "scripts/coin.client.luau"],
+            "Transform": (translation: (5.0, 0.9, 5.0)),
+        },
+        69: {
+            "Collider": (shape: Sphere(0.45), sensor: true),
+            "Name": "Coin 2",
+            "Scripts": ["scripts/coin.luau", "scripts/coin.client.luau"],
+            "Transform": (translation: (0.0, 0.9, 3.0)),
+        },
+        70: {
+            "Collider": (shape: Sphere(0.45), sensor: true),
+            "Name": "Coin 3",
+            "Scripts": ["scripts/coin.luau", "scripts/coin.client.luau"],
+            "Transform": (translation: (-4.0, 0.9, 0.0)),
+        },
+        71: {
+            "Collider": (shape: Sphere(0.45), sensor: true),
+            "Name": "Coin 4",
+            "Scripts": ["scripts/coin.luau", "scripts/coin.client.luau"],
+            "Transform": (translation: (-6.5, 0.9, -2.0)),
+        },
+        72: {
+            "Collider": (shape: Sphere(0.45), sensor: true),
+            "Name": "Coin 5",
+            "Scripts": ["scripts/coin.luau", "scripts/coin.client.luau"],
+            "Transform": (translation: (-6.0, 0.9, -8.0)),
         },
     },
 )

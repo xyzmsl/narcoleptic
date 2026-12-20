@@ -73,6 +73,7 @@ impl Overlay {
         let input = self.state.take_egui_input(window);
         let context = self.state.egui_ctx().clone();
         let output = context.run_ui(input, |ui| {
+            game.screen_ui(world, ui.ctx());
             if self.visible {
                 self.contents(ui.ctx(), game, world);
             }

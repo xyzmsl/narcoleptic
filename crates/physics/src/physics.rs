@@ -10,9 +10,9 @@ use narcoleptic_scene::{MeshRenderer, Parent, Transform, world_transform};
 use rapier3d::{
     math::Pose,
     prelude::{
-        ActiveEvents, ColliderBuilder, ColliderHandle, ColliderSet, CollisionEvent, ContactPair,
-        EventHandler, InteractionGroups, LockedAxes, PhysicsWorld, RigidBodyBuilder,
-        RigidBodyHandle, RigidBodySet, SharedShape,
+        ActiveCollisionTypes, ActiveEvents, ColliderBuilder, ColliderHandle, ColliderSet,
+        CollisionEvent, ContactPair, EventHandler, InteractionGroups, LockedAxes, PhysicsWorld,
+        QueryFilter, Ray, RigidBodyBuilder, RigidBodyHandle, RigidBodySet, SharedShape,
     },
 };
 
@@ -30,6 +30,19 @@ pub struct Impact {
     pub entities: [Entity; 2],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Touch {
+    pub entities: [Entity; 2],
+    pub bodies: [Entity; 2],
+    pub began: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Contacts {
+    pub impacts: Vec<Impact>,
+    pub touches: Vec<Touch>,
+}
+
 #[derive(Default)]
 pub struct Physics {
     follows: bool,
@@ -38,6 +51,7 @@ pub struct Physics {
     colliders: BTreeMap<Entity, Attached>,
     walkers: BTreeMap<Entity, Walker>,
     meshes: HashMap<MeshKey, Option<SharedShape>>,
+    touching: BTreeMap<[(u32, u32); 2], Touch>,
 }
 
 struct Body {
@@ -97,7 +111,7 @@ impl Physics {
         *feet += walker.step(&mut self.world, input, motion, dt);
     }
 
-    pub fn step(&mut self, world: &mut World, assets: &Assets, dt: f32) -> Vec<Impact> {
+    pub fn step(&mut self, world: &mut World, assets: &Assets, dt: f32) -> Contacts {
         self.remove_old(world);
         self.update_bodies(world);
         self.update_colliders(world, assets);
@@ -107,9 +121,27 @@ impl Physics {
 
         self.world.integration_parameters.dt = dt;
         self.world.step_with_events(&(), &touched);
-        let impacts = self.impacts(&touched.0.into_inner().unwrap_or_default());
+        let contacts = self.contacts(touched.0.into_inner().unwrap_or_default());
         self.write_back(world);
-        impacts
+        contacts
+    }
+
+    pub fn look(
+        &self,
+        from: Vec3,
+        direction: Vec3,
+        distance: f32,
+        ignore: Entity,
+    ) -> Option<(Entity, f32)> {
+        let direction = direction.try_normalize()?;
+        let ignored = |_: ColliderHandle, collider: &rapier3d::prelude::Collider| {
+            entity_of(collider) != ignore
+        };
+        let filter = QueryFilter::default().exclude_sensors().predicate(&ignored);
+        let ray = Ray::new(to_rapier(from), to_rapier(direction));
+        let queries = self.world.query_pipeline_with_filter(filter);
+        let (collider, distance) = queries.cast_ray(&ray, distance, true)?;
+        Some((entity_of(&self.world.colliders[collider]), distance))
     }
 
     fn remove_old(&mut self, world: &World) {
@@ -269,7 +301,15 @@ impl Physics {
                 .restitution(settings.restitution)
                 .density(settings.density)
                 .active_events(ActiveEvents::COLLISION_EVENTS)
+                .sensor(settings.sensor)
                 .user_data(entity.to_bits().into());
+            let builder = if settings.sensor {
+                builder.active_collision_types(
+                    ActiveCollisionTypes::all() & !ActiveCollisionTypes::FIXED_FIXED,
+                )
+            } else {
+                builder
+            };
             let builder = if self.follows {
                 builder.collision_groups(InteractionGroups::none())
             } else {
@@ -415,29 +455,60 @@ impl Physics {
         }
     }
 
-    fn impacts(&self, touched: &[(ColliderHandle, ColliderHandle)]) -> Vec<Impact> {
-        let speed = |entity: Entity| {
+    fn contacts(&mut self, events: Vec<CollisionEvent>) -> Contacts {
+        let mut contacts = Contacts::default();
+        for event in events {
+            let mut pair = [event.collider1(), event.collider2()];
+            pair.sort_by_key(|handle| handle.into_raw_parts());
+            let key = pair.map(|handle| handle.into_raw_parts());
+            if event.stopped() {
+                if let Some(touch) = self.touching.remove(&key) {
+                    contacts.touches.push(Touch {
+                        began: false,
+                        ..touch
+                    });
+                }
+                continue;
+            }
+            let [Some(a), Some(b)] = pair.map(|handle| self.world.colliders.get(handle)) else {
+                continue;
+            };
+            let entities = [entity_of(a), entity_of(b)];
+            let touch = Touch {
+                entities,
+                bodies: entities.map(|entity| {
+                    let owner = self.colliders.get(&entity).and_then(|c| c.owner);
+                    owner.unwrap_or(entity)
+                }),
+                began: true,
+            };
+            contacts.touches.push(touch);
+            if !a.is_sensor() && !b.is_sensor() {
+                contacts.impacts.push(self.impact([a, b], entities));
+            }
+            self.touching.insert(key, touch);
+        }
+        contacts
+    }
+
+    fn impact(&self, [a, b]: [&rapier3d::prelude::Collider; 2], entities: [Entity; 2]) -> Impact {
+        let [first, second] = entities.map(|entity| {
             let owner = self.colliders.get(&entity).and_then(|c| c.owner);
             let body = owner.and_then(|owner| self.bodies.get(&owner));
             body.map_or(Vec3::ZERO, |body| body.velocity.linear)
-        };
-        let mut impacts = Vec::new();
-        for &(a, b) in touched {
-            let (Some(a), Some(b)) = (self.world.colliders.get(a), self.world.colliders.get(b))
-            else {
-                continue;
-            };
-            let entities = [a, b].map(|collider| Entity::from_bits(collider.user_data as u64));
-            let size = |c: &rapier3d::prelude::Collider| c.compute_aabb().extents().length();
-            let smaller = if size(a) < size(b) { a } else { b };
-            impacts.push(Impact {
-                position: from_rapier(smaller.translation()),
-                speed: speed(entities[0]).distance(speed(entities[1])),
-                entities,
-            });
+        });
+        let size = |c: &rapier3d::prelude::Collider| c.compute_aabb().extents().length();
+        let smaller = if size(a) < size(b) { a } else { b };
+        Impact {
+            position: from_rapier(smaller.translation()),
+            speed: first.distance(second),
+            entities,
         }
-        impacts
     }
+}
+
+fn entity_of(collider: &rapier3d::prelude::Collider) -> Entity {
+    Entity::from_bits(collider.user_data as u64)
 }
 
 fn mesh_shape(
@@ -472,7 +543,7 @@ fn mesh_shape(
 }
 
 #[derive(Default)]
-struct Touched(Mutex<Vec<(ColliderHandle, ColliderHandle)>>);
+struct Touched(Mutex<Vec<CollisionEvent>>);
 
 impl EventHandler for Touched {
     fn handle_collision_event(
@@ -482,10 +553,8 @@ impl EventHandler for Touched {
         event: CollisionEvent,
         _: Option<&ContactPair>,
     ) {
-        if let CollisionEvent::Started(a, b, _) = event
-            && let Ok(mut touched) = self.0.lock()
-        {
-            touched.push((a, b));
+        if let Ok(mut touched) = self.0.lock() {
+            touched.push(event);
         }
     }
 

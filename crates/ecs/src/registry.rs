@@ -46,6 +46,10 @@ impl ComponentInfo {
         (self.changed)(world, time)
     }
 
+    pub fn entities(&self, world: &World) -> Vec<Entity> {
+        (self.changed)(world, 0)
+    }
+
     pub fn count(&self, world: &World) -> usize {
         (self.count)(world)
     }

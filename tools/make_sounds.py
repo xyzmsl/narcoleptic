@@ -98,7 +98,22 @@ def music():
         right += 0.12 * pluck * place
     save_ogg("music", np.stack([left, right], axis=1), 0.6)
 
+def props():
+    t = seconds(0.9)
+    latch = filtered_noise(0.9, 800, 5000) * np.exp(-t * 90)
+    pitch = 170 + 60 * np.sin(2 * np.pi * 1.3 * t) + 25 * np.sin(2 * np.pi * 7 * t)
+    phase = 2 * np.pi * np.cumsum(pitch) / RATE
+    creak = sum(np.sin(k * phase) / k for k in range(1, 12)) * np.sin(np.pi * t / 0.9) ** 2
+    save("door", latch + 0.25 * creak + 0.1 * filtered_noise(0.9, 200, 1500) * np.exp(-t * 4), 0.6)
+
+    t = seconds(0.5)
+    first = np.sin(2 * np.pi * 1318.5 * t) * np.exp(-t * 14)
+    since = np.maximum(t - 0.07, 0)
+    second = np.sin(2 * np.pi * 1975.5 * since) * np.exp(-since * 9) * np.minimum(since * 800, 1)
+    save("coin", first * np.minimum(t * 800, 1) + second, 0.6)
+
 OUT.mkdir(parents=True, exist_ok=True)
 short_sounds()
 loops()
 music()
+props()

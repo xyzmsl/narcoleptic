@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
+
 use glam::{Affine3A, Quat, Vec3};
-use narcoleptic_ecs::{Component, Entity, Registry};
+use narcoleptic_ecs::{Component, Entity, Reflect, Registry};
 
 #[derive(Debug, Clone, Default, PartialEq, Component)]
 pub struct Name(pub String);
@@ -145,6 +147,33 @@ impl Default for Music {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Component)]
+pub struct Scripts(pub Vec<String>);
+
+#[derive(Debug, Clone, Default, PartialEq, Component)]
+pub struct Data(pub BTreeMap<String, Datum>);
+
+#[derive(Debug, Clone, PartialEq, Reflect)]
+pub enum Datum {
+    Bool(bool),
+    Number(f64),
+    Text(String),
+    Vector(Vec3),
+    Entity(Entity),
+}
+
+impl Default for Datum {
+    fn default() -> Self {
+        Self::Bool(false)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Component)]
+pub struct Usable(pub String);
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Component)]
+pub struct LooksAt(pub Entity);
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Hidden;
 
@@ -161,4 +190,8 @@ pub fn register_components(registry: &mut Registry) {
     registry.register::<Environment>();
     registry.register::<SoundSource>();
     registry.register::<Music>();
+    registry.register::<Scripts>();
+    registry.register::<Data>();
+    registry.register::<Usable>();
+    registry.register::<LooksAt>();
 }

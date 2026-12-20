@@ -1,5 +1,6 @@
 mod args;
 mod benchmark;
+mod hud;
 mod sandbox;
 mod view;
 
@@ -23,6 +24,7 @@ use narcoleptic_net::{
 };
 use narcoleptic_render::{Gpu, capture};
 use narcoleptic_runtime::{Controls, Game, WindowOptions, run};
+use narcoleptic_script::{ScriptRunner, Side};
 use sandbox::Sandbox;
 use server::{GameServer, data_folder, registry};
 
@@ -30,7 +32,7 @@ const MOST_PLAYERS: usize = 8;
 
 fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(
-        "warn,player=info,server=info,narcoleptic_assets=info,narcoleptic_net=info,\
+        "warn,player=info,server=info,narcoleptic_assets=info,narcoleptic_net=info,narcoleptic_script=info,\
          narcoleptic_render=info,narcoleptic_runtime=info",
     ))
     .init();
@@ -70,7 +72,15 @@ fn main() -> Result<()> {
         }
     };
     let mut world = World::new();
-    let mut game = Sandbox::new(assets.clone(), client, server, controls, args.camera);
+    let scripts = ScriptRunner::new(Side::Client, registry, assets.clone());
+    let mut game = Sandbox::new(
+        assets.clone(),
+        client,
+        scripts,
+        server,
+        controls,
+        args.camera,
+    );
     game.enter(&mut world);
 
     if args.needs_window() {

@@ -44,7 +44,7 @@ impl Sim {
 
     fn run(&mut self, seconds: f32) {
         for _ in 0..(seconds / DT).round() as u32 {
-            let impacts = self.physics.step(&mut self.world, &self.assets, DT);
+            let impacts = self.physics.step(&mut self.world, &self.assets, DT).impacts;
             self.impacts.extend(impacts);
         }
     }
@@ -449,4 +449,57 @@ fn paused_characters_wait() {
     sim.world.remove::<Paused>(walker);
     sim.run(1.0);
     near(sim.at(walker).y, 0.0, 0.05);
+}
+
+#[test]
+fn sensors_notice_characters_without_stopping_them() {
+    let mut sim = Sim::new();
+    let walker = sim.character(Vec3::ZERO);
+    let zone = sim.solid(Vec3::new(3.0, 1.0, 0.0), Vec3::new(1.0, 2.0, 1.0));
+    sim.world.get_mut::<Collider>(zone).unwrap().sensor = true;
+    let mut touches = Vec::new();
+    for _ in 0..120 {
+        sim.walk(walker, Vec3::X);
+        let contacts = sim.physics.step(&mut sim.world, &sim.assets, DT);
+        assert!(contacts.impacts.is_empty());
+        for touch in contacts.touches {
+            assert!(touch.entities.contains(&walker) && touch.entities.contains(&zone));
+            assert_eq!(touch.bodies, touch.entities);
+            touches.push((touch.began, sim.at(walker).x));
+        }
+    }
+    near(sim.at(walker).x, 8.0, 0.3);
+    let [(true, entered), (false, left)] = touches[..] else {
+        panic!("{touches:?}");
+    };
+    near(entered, 2.15, 0.15);
+    near(left, 3.85, 0.15);
+
+    sim.world.get_mut::<Transform>(walker).unwrap().translation = Vec3::X * 3.0;
+    sim.walk(walker, Vec3::ZERO);
+    let touches = |sim: &mut Sim| {
+        let contacts = sim.physics.step(&mut sim.world, &sim.assets, DT);
+        contacts.touches.iter().map(|t| t.began).collect::<Vec<_>>()
+    };
+    assert_eq!(touches(&mut sim), [true]);
+    sim.world.despawn(zone);
+    assert_eq!(touches(&mut sim), [false]);
+}
+
+#[test]
+fn looking_finds_the_first_solid_thing() {
+    let mut sim = Sim::new();
+    let walker = sim.character(Vec3::ZERO);
+    let near_thing = sim.solid(Vec3::new(2.0, 1.5, 0.0), Vec3::ONE);
+    sim.solid(Vec3::new(4.0, 1.5, 0.0), Vec3::ONE);
+    let zone = sim.solid(Vec3::new(1.0, 1.5, 0.0), Vec3::splat(0.5));
+    sim.world.get_mut::<Collider>(zone).unwrap().sensor = true;
+    sim.run(DT);
+    let eyes = Vec3::Y * 1.5;
+    let (seen, distance) = sim.physics.look(eyes, Vec3::X, 2.5, walker).unwrap();
+    assert_eq!(seen, near_thing);
+    near(distance, 1.5, 0.01);
+    assert!(sim.physics.look(eyes, Vec3::X, 1.0, walker).is_none());
+    assert!(sim.physics.look(eyes, Vec3::NEG_X, 2.5, walker).is_none());
+    assert!(sim.physics.look(eyes, Vec3::ZERO, 2.5, walker).is_none());
 }

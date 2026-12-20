@@ -31,6 +31,8 @@ pub trait Game {
         1.0
     }
 
+    fn screen_ui(&mut self, _world: &World, _context: &egui::Context) {}
+
     fn debug_ui(&mut self, _world: &mut World, _ui: &mut egui::Ui) {}
 }
 

@@ -26,7 +26,7 @@ We write our own move/rotate/scale gizmo, since `transform-gizmo-egui` is still 
 
 ## How the parts fit together
 
-- **World** (`crates/ecs`): entities made of components. `#[derive(Component)]` describes a component's fields, and registering it makes it available by name. Scene files already use this, and the inspector, Luau and replication will too.
+- **World** (`crates/ecs`): entities made of components. `#[derive(Component)]` describes a component's fields, and registering it makes it available by name. Scene files, replication and Luau use this, and the inspector will too.
 - **Scene files** (`.scene.ron`): readable text, meant to be edited by hand and compared in Git. Missing fields get their default, and mistakes are reported with their line. Anything that shouldn't be saved implements `Component` by hand.
 - **Models** (`crates/assets`): the first load converts a `.glb` into a cooked file in `.cooked`, next to the assets. Later loads use that until the source changes. Cooked files are safe to delete and aren't in Git.
 - **Ticks:** game logic only changes the world in `Game::tick`. The same scene and number of ticks always give the same result on the same build.
@@ -47,6 +47,17 @@ All of this is in `crates/net`.
 - **Prediction:** your own character moves immediately. Every answer from the server restarts from its state and repeats the inputs it hasn't seen yet. In the open, the result is exactly the same as on the server. When pushing crates it differs by a few centimetres, which is faded out.
 - **Clocks:** each tick uses exactly one input. Clients run up to 5% faster or slower to keep one input waiting on the server. If an input is late, the character waits for up to 15 ticks.
 - **Security:** connections are encrypted. A server creates its own certificate, and clients remember it on the first visit and refuse a different one later. The server checks everything clients send. There are no accounts or passwords yet.
+
+## Scripting
+
+`crates/script` runs Luau. [scripting.md](scripting.md) explains how to use it.
+
+- **One environment per side:** the server and each client have their own Luau environment, and the file name decides where a script runs. Every file gets its own global variables.
+- **Access to components:** scripts use the same descriptions as scene files, so a new component is available without extra code. The world is handed to the scripts while they run, so no unsafe code is needed.
+- **Callbacks instead of long-running scripts:** a script returns a table of functions. That makes reloading simple, because only the functions are replaced.
+- **Trust:** scripts can't reach files, the network or other programs. A watchdog thread stops scripts that run too long, and normal scripts don't pay for it. Numbers that would break physics, such as infinity, are refused.
+- **Using things:** the client sends where the player looks and whether they press E. The server decides what that is, and tells the client through the `LooksAt` component, so both always agree.
+- **Cost:** 1000 scripts that each change something in every tick take 3 to 6 ms per tick in the development build.
 
 ## Performance
 

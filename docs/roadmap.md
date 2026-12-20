@@ -62,10 +62,10 @@ Sizes are relative: S, M, L. A phase is finished when its "Done when" line is tr
 
 **Done when:** a door and a pickup work in multiplayer with no game-specific Rust.
 
-- [ ] Sandboxed Luau with time and memory limits
-- [ ] Component access from scripts
-- [ ] Separate client and server scripts
-- [ ] Hot reload
+- [x] Sandboxed Luau with time and memory limits
+- [x] Component access from scripts
+- [x] Separate client and server scripts
+- [x] Hot reload
 
 ## Phase 6: Editor (L)
 
@@ -85,6 +85,7 @@ Sizes are relative: S, M, L. A phase is finished when its "Done when" line is tr
 
 - [ ] Skeletal animation
 - [ ] Game UI
+- [ ] Messages from client scripts to server scripts, which menus will need
 - [ ] Linux and Windows packages
 - [ ] The game itself
 
@@ -100,7 +101,9 @@ Found while building, not yet assigned to a phase.
 - [ ] Third-person camera
 - [ ] Faster replication. Inside one program, 10,000 moving objects take about 17 ms per tick, which is too slow for 60 ticks per second. Over a network, about 400 moving objects fit in one tick
 - [ ] Names, passwords or invitations for servers. Anyone who can reach the port can join
-- [ ] Send missing models to players who join
+- [ ] Send missing models and scripts to players who join, or at least notice that they differ
+- [ ] Let scripts look for what is in a direction or near a place
+- [ ] Type definitions for scripts, so that code editors can complete and check them
 - [ ] Load models in the background, so that new ones don't cause a pause
 - [ ] Compressed textures in cooked files, to use less GPU memory
 - [ ] Reflections and indirect light from the scene itself, so that rooms don't get sky light through their roof

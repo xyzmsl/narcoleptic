@@ -1,8 +1,8 @@
 use glam::{Affine3A, Quat, Vec3};
 use narcoleptic_ecs::{Component, Entity, Registry, World};
 use narcoleptic_scene::{
-    GlobalTransform, Name, Parent, PointLight, Transform, despawn_tree, load_scene,
-    register_components, save_scene, update_transforms,
+    Data, Datum, GlobalTransform, Name, Parent, PointLight, Scripts, Transform, despawn_tree,
+    load_scene, register_components, save_scene, update_transforms,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Component)]
@@ -139,4 +139,33 @@ fn loops_of_parents_are_survived() {
     assert!(world.get::<GlobalTransform>(a).unwrap().current != Affine3A::ZERO);
     despawn_tree(&mut world, a);
     assert!(!world.contains(a) && !world.contains(b) && world.contains(c));
+}
+
+#[test]
+fn scripts_and_their_data_are_saved() {
+    let mut registry = Registry::default();
+    register_components(&mut registry);
+    let text = r#"(version: 1, entities: {
+        1: {
+            "Scripts": ["a.luau", "a.client.luau"],
+            "Data": {"speed": Number(2.5), "friend": Entity(2), "label": Text("hi"), "open": Bool(true), "at": Vector((1, 2, 3))},
+            "Usable": "Open",
+        },
+        2: {},
+    })"#;
+    let mut world = World::new();
+    let entities = load_scene(text, &mut world, &registry).unwrap();
+    let data = world.get::<Data>(entities[0]).unwrap().0.clone();
+    assert_eq!(data["speed"], Datum::Number(2.5));
+    assert_eq!(data["friend"], Datum::Entity(entities[1]));
+    assert_eq!(data.len(), 5);
+    let saved = save_scene(&world, &registry).unwrap();
+    let mut again = World::new();
+    let entities = load_scene(&saved, &mut again, &registry).unwrap();
+    assert_eq!(save_scene(&again, &registry).unwrap(), saved);
+    assert_eq!(again.get::<Scripts>(entities[0]).unwrap().0.len(), 2);
+
+    let twice = text.replace("\"speed\"", "\"open\"");
+    let error = load_scene(&twice, &mut World::new(), &registry).unwrap_err();
+    assert!(error.to_string().contains("open is there twice"), "{error}");
 }

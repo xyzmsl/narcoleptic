@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 use glam::{Quat, Vec2, Vec3, Vec4};
 
@@ -21,6 +21,7 @@ pub enum Shape {
     Entity,
     Option(&'static Shape),
     List(&'static Shape),
+    Map(&'static Shape),
     Struct {
         name: &'static str,
         fields: &'static [Field],
@@ -60,6 +61,7 @@ pub enum Value {
     Entity(Entity),
     Option(Option<Box<Value>>),
     List(Vec<Value>),
+    Map(BTreeMap<String, Value>),
     Struct(Vec<(&'static str, Value)>),
     Enum(&'static str, Option<Box<Value>>),
 }
@@ -70,6 +72,7 @@ impl Value {
             Self::Entity(entity) => *entity = f(*entity),
             Self::Option(Some(inner)) | Self::Enum(_, Some(inner)) => inner.map_entities(f),
             Self::List(items) => items.iter_mut().for_each(|item| item.map_entities(f)),
+            Self::Map(items) => items.values_mut().for_each(|item| item.map_entities(f)),
             Self::Struct(fields) => fields
                 .iter_mut()
                 .for_each(|(_, field)| field.map_entities(f)),
@@ -257,6 +260,31 @@ impl<T: Reflect> Reflect for Vec<T> {
             .zip(items)
             .map(|(i, item): (usize, _)| {
                 T::from_value(item).map_err(|error| error.inside(i.to_string()))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(())
+    }
+}
+
+impl<T: Reflect> Reflect for BTreeMap<String, T> {
+    const SHAPE: &'static Shape = &Shape::Map(T::SHAPE);
+
+    fn to_value(&self) -> Value {
+        let items = self
+            .iter()
+            .map(|(name, item)| (name.clone(), item.to_value()));
+        Value::Map(items.collect())
+    }
+
+    fn apply(&mut self, value: Value) -> Result<(), ReflectError> {
+        let Value::Map(items) = value else {
+            return Err(ReflectError::mismatch("named values", &value));
+        };
+        *self = items
+            .into_iter()
+            .map(|(name, item)| match T::from_value(item) {
+                Ok(item) => Ok((name, item)),
+                Err(error) => Err(error.inside(name)),
             })
             .collect::<Result<_, _>>()?;
         Ok(())

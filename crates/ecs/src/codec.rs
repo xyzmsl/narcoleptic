@@ -1,10 +1,10 @@
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 use glam::{Quat, Vec2, Vec3, Vec4};
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{DeserializeSeed, EnumAccess, Error as _, MapAccess, SeqAccess, VariantAccess, Visitor},
-    ser::{Error as _, SerializeSeq, SerializeStruct},
+    ser::{Error as _, SerializeMap, SerializeSeq, SerializeStruct},
 };
 
 use crate::{Entity, Shape, Value};
@@ -34,6 +34,13 @@ impl Serialize for ShapedValue<'_> {
                     list.serialize_element(&ShapedValue(item, shape))?;
                 }
                 list.end()
+            }
+            (Value::Map(items), Shape::Map(shape)) => {
+                let mut map = s.serialize_map(Some(items.len()))?;
+                for (name, item) in items {
+                    map.serialize_entry(name, &ShapedValue(item, shape))?;
+                }
+                map.end()
             }
             (Value::Struct(values), Shape::Struct { name, fields, .. })
                 if values.len() == fields.len() =>
@@ -84,6 +91,7 @@ impl<'de> DeserializeSeed<'de> for ShapedSeed {
             Shape::Entity => Value::Entity(Entity::from_bits(Deserialize::deserialize(d)?)),
             Shape::Option(_) => d.deserialize_option(self)?,
             Shape::List(_) => d.deserialize_seq(self)?,
+            Shape::Map(_) => d.deserialize_map(self)?,
             Shape::Struct { name, names, .. } => d.deserialize_struct(name, names, self)?,
             Shape::Enum { name, names, .. } => d.deserialize_enum(name, names, self)?,
         })
@@ -97,6 +105,7 @@ impl<'de> Visitor<'de> for ShapedSeed {
         match self.0 {
             Shape::Option(_) => f.write_str("an optional value"),
             Shape::List(_) => f.write_str("a list"),
+            Shape::Map(_) => f.write_str("named values"),
             Shape::Struct { name, .. } | Shape::Enum { name, .. } => f.write_str(name),
             other => write!(f, "{other:?}"),
         }
@@ -138,6 +147,18 @@ impl<'de> Visitor<'de> for ShapedSeed {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        if let Shape::Map(shape) = self.0 {
+            let mut items = BTreeMap::new();
+            while let Some(name) = map.next_key::<String>()? {
+                let item = map.next_value_seed(ShapedSeed(shape))?;
+                if let Some(twice) = items.insert(name.clone(), item) {
+                    return Err(A::Error::custom(format!(
+                        "{name} is there twice: {twice:?}"
+                    )));
+                }
+            }
+            return Ok(Value::Map(items));
+        }
         let Shape::Struct { fields, names, .. } = self.0 else {
             return Err(A::Error::custom("unexpected fields"));
         };

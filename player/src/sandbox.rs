@@ -1,4 +1,4 @@
-use std::{collections::HashMap, rc::Rc, time::Instant};
+use std::{borrow::Cow, collections::HashMap, rc::Rc, time::Instant};
 
 use glam::{EulerRot, Quat, Vec2, Vec3};
 use narcoleptic_assets::Assets;
@@ -8,12 +8,12 @@ use narcoleptic_net::{Client, PlayerInput, Status};
 use narcoleptic_physics::{Character, CharacterMotion};
 use narcoleptic_render::Frame;
 use narcoleptic_runtime::{Controls, FlyCamera, Game, Input, STEEPEST_PITCH, egui};
-use narcoleptic_scene::{GlobalTransform, Hidden, Transform, update_transforms};
+use narcoleptic_scene::{GlobalTransform, Hidden, LooksAt, Transform, Usable, update_transforms};
+use narcoleptic_script::ScriptRunner;
 use server::{GameEvent, GameServer};
 
-use crate::view::starting_camera;
+use crate::{hud, view::starting_camera};
 
-const EYES_BELOW_TOP: f32 = 0.12;
 const EARLY_JUMP: f32 = 0.12;
 const STRIDE: f32 = 1.9;
 
@@ -21,6 +21,7 @@ pub struct Sandbox {
     assets: Rc<Assets>,
     server: Option<GameServer>,
     client: Client,
+    scripts: ScriptRunner,
     clock: Instant,
     arrived: bool,
     lost: bool,
@@ -40,7 +41,7 @@ pub struct Sandbox {
 }
 
 struct Sound {
-    file: &'static str,
+    file: Cow<'static, str>,
     position: Vec3,
     volume: f32,
 }
@@ -52,6 +53,7 @@ struct Player {
     walk: Vec2,
     run: bool,
     jump: f32,
+    interact: bool,
     step: [f32; 2],
 }
 
@@ -65,6 +67,7 @@ impl Sandbox {
     pub fn new(
         assets: Rc<Assets>,
         client: Client,
+        scripts: ScriptRunner,
         server: Option<GameServer>,
         controls: Controls,
         camera: Option<[f32; 5]>,
@@ -79,6 +82,7 @@ impl Sandbox {
             assets,
             server,
             client,
+            scripts,
             clock: Instant::now(),
             arrived: false,
             lost: false,
@@ -141,11 +145,28 @@ impl Sandbox {
             _ => {}
         }
         self.find_player(world);
-        while let Some(GameEvent::Impact { position, speed }) = self.client.next_event() {
-            let volume = (speed / 8.0).min(1.0);
-            self.play("sounds/impact.wav", position, volume);
+        while let Some(event) = self.client.next_event() {
+            match event {
+                GameEvent::Impact { position, speed } => {
+                    self.play("sounds/impact.wav", position, (speed / 8.0).min(1.0));
+                }
+                GameEvent::Sound {
+                    file,
+                    position,
+                    volume,
+                } => self.play(file, position, volume),
+            }
         }
+        self.run_scripts(world, dt);
         self.follow_walkers(world);
+    }
+
+    fn run_scripts(&mut self, world: &mut World, dt: f32) {
+        self.scripts.set_players(self.client.player());
+        self.scripts.tick(world, dt);
+        for sound in self.scripts.take_sounds() {
+            self.play(sound.file, sound.position, sound.volume);
+        }
     }
 
     fn arrive(&mut self, world: &mut World) {
@@ -171,6 +192,7 @@ impl Sandbox {
                     walk: Vec2::ZERO,
                     run: false,
                     jump: 0.0,
+                    interact: false,
                     step: [0.0; 2],
                 }
             });
@@ -192,6 +214,7 @@ impl Sandbox {
         };
         let mut input = PlayerInput {
             yaw: player.yaw,
+            pitch: player.pitch,
             ..Default::default()
         };
         if !self.flying {
@@ -199,7 +222,9 @@ impl Sandbox {
             input.direction = turn * Vec3::new(player.walk.x, 0.0, -player.walk.y);
             input.run = player.run;
             input.jump = player.jump > 0.0;
+            input.interact = player.interact;
         }
+        player.interact = false;
         player.jump -= dt;
         input
     }
@@ -216,16 +241,16 @@ impl Sandbox {
             world.get::<GlobalTransform>(player.entity),
         ) {
             let [before, after] = player.step;
-            let height = character.height - EYES_BELOW_TOP + before + (after - before) * alpha;
+            let height = character.eye_height() + before + (after - before) * alpha;
             view.position = Vec3::from(place.at(alpha).translation) + Vec3::Y * height;
         }
         view
     }
 
-    fn play(&mut self, file: &'static str, position: Vec3, volume: f32) {
+    fn play(&mut self, file: impl Into<Cow<'static, str>>, position: Vec3, volume: f32) {
         if self.audio.is_some() {
             self.sounds.push(Sound {
-                file,
+                file: file.into(),
                 position,
                 volume,
             });
@@ -331,6 +356,7 @@ impl Game for Sandbox {
                 if self.controls.pressed(input, "jump") {
                     player.jump = EARLY_JUMP;
                 }
+                player.interact |= self.controls.pressed(input, "use");
             }
             _ => self.fly_camera.update(dt, input, &self.controls),
         }
@@ -346,7 +372,7 @@ impl Game for Sandbox {
                     position,
                     volume,
                 } = sound;
-                audio.play_at(&self.assets, file, position, volume, speed);
+                audio.play_at(&self.assets, &file, position, volume, speed);
             }
         }
     }
@@ -371,8 +397,28 @@ impl Game for Sandbox {
         }
     }
 
+    fn screen_ui(&mut self, world: &World, context: &egui::Context) {
+        let walking = self.player.as_ref().filter(|_| !self.flying);
+        let target = walking.and_then(|player| world.get::<LooksAt>(player.entity).map(|at| at.0));
+        let prompt = target.and_then(|target| {
+            let text = world.get::<Usable>(target)?;
+            let key = self.controls.key_for("use")?;
+            Some(format!("{key}   {}", text.0))
+        });
+        hud::draw(
+            context,
+            walking.is_some(),
+            prompt.as_deref(),
+            &self.scripts.screen(),
+        );
+    }
+
     fn debug_ui(&mut self, world: &mut World, ui: &mut egui::Ui) {
         self.connection_ui(ui);
+        let server = self.server.as_ref().and_then(GameServer::script_problem);
+        if let Some(problem) = server.or(self.scripts.problem()) {
+            ui.colored_label(egui::Color32::LIGHT_RED, problem);
+        }
         let view = self.view(world, 1.0);
         ui.label(format!(
             "Camera {:.1},{:.1},{:.1},{:.0},{:.0}",
@@ -410,7 +456,7 @@ impl Game for Sandbox {
         }
         ui.separator();
         if self.player.is_some() {
-            ui.label("Click: look around (Esc to stop)\nWASD: walk, Shift: run, Space: jump\nF: fly or walk, F11: full screen");
+            ui.label("Click: look around (Esc to stop)\nWASD: walk, Shift: run, Space: jump, E: use\nF: fly or walk, F11: full screen");
         } else {
             ui.label("Hold right mouse: look\nWASD, Q, E: move\nShift: faster, scroll: speed\nF11: full screen");
         }

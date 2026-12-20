@@ -7,17 +7,22 @@ use narcoleptic_core::TICK_RATE;
 use narcoleptic_ecs::{Component, Entity, Registry, Value, World};
 use narcoleptic_net::{Connection, Listener, NextInput, PeerEvent, PeerId, Server};
 use narcoleptic_physics::{
-    Character, CharacterInput, CharacterMotion, Impact, Paused, Physics, RigidBody,
+    Character, CharacterInput, CharacterMotion, Impact, Paused, Physics, RigidBody, Touch,
 };
 use narcoleptic_scene::{
-    Environment, Name, Transform, load_scene_file, save_scene_file, spawn_model,
+    Environment, LooksAt, Name, Parent, Transform, Usable, despawn_tree, load_scene_file,
+    save_scene_file, spawn_model,
 };
+use narcoleptic_script::{ScriptRunner, Side, Sound};
 use serde::{Deserialize, Serialize};
 
 const LOWEST_PLAYER: f32 = -20.0;
 const LOWEST_THING: f32 = -100.0;
 const QUIETEST_IMPACT: f32 = 0.6;
 const MOST_IMPACTS: usize = 8;
+const REACH: f32 = 2.5;
+const STEEPEST: f32 = std::f32::consts::FRAC_PI_2;
+const DEEPEST_FAMILY: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Component)]
 pub struct Spin {
@@ -34,14 +39,29 @@ impl Default for Spin {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum GameEvent {
-    Impact { position: Vec3, speed: f32 },
+    Impact {
+        position: Vec3,
+        speed: f32,
+    },
+    Sound {
+        file: String,
+        position: Vec3,
+        volume: f32,
+    },
 }
 
 struct Start {
     place: Transform,
     parts: Vec<(&'static str, Value)>,
+}
+
+struct Player {
+    entity: Entity,
+    start: Vec3,
+    pitch: f32,
+    uses: bool,
 }
 
 pub struct GameServer {
@@ -50,8 +70,10 @@ pub struct GameServer {
     assets: Rc<Assets>,
     physics: Physics,
     net: Server,
+    scripts: ScriptRunner,
+    places: Vec<Entity>,
     starts: Option<Vec<Start>>,
-    players: BTreeMap<PeerId, (Entity, Vec3)>,
+    players: BTreeMap<PeerId, Player>,
 }
 
 impl GameServer {
@@ -76,9 +98,13 @@ impl GameServer {
     }
 
     pub fn new(world: World, registry: Registry, assets: Rc<Assets>, most_players: usize) -> Self {
+        let mut places = Vec::new();
+        world.each::<(&Character,)>(|entity, _| places.push(entity));
         Self {
             world,
             net: Server::new(&registry, most_players),
+            scripts: ScriptRunner::new(Side::Server, registry.clone(), assets.clone()),
+            places,
             registry,
             assets,
             physics: Physics::default(),
@@ -100,7 +126,11 @@ impl GameServer {
     }
 
     pub fn players(&self) -> impl Iterator<Item = Entity> {
-        self.players.values().map(|(entity, _)| *entity)
+        self.players.values().map(|player| player.entity)
+    }
+
+    pub fn script_problem(&self) -> Option<&str> {
+        self.scripts.problem()
     }
 
     pub fn close(&mut self, reason: &str) {
@@ -125,7 +155,20 @@ impl GameServer {
                 speed: impact.speed,
             });
         }
+        for Sound {
+            file,
+            position,
+            volume,
+        } in self.scripts.take_sounds()
+        {
+            self.net.broadcast(&GameEvent::Sound {
+                file,
+                position,
+                volume,
+            });
+        }
         self.catch_the_fallen();
+        self.look_around();
         self.net.send(&mut self.world);
     }
 
@@ -142,7 +185,66 @@ impl GameServer {
                 let turn = Quat::from_axis_angle(spin.axis.normalize_or(Vec3::Y), angle);
                 transform.rotation = (turn * transform.rotation).normalize();
             });
-        self.physics.step(&mut self.world, &self.assets, dt)
+        self.run_scripts(dt);
+        let contacts = self.physics.step(&mut self.world, &self.assets, dt);
+        for touch in contacts.touches {
+            let Touch {
+                entities: [a, b],
+                bodies: [body_a, body_b],
+                began,
+            } = touch;
+            self.scripts.touched(&mut self.world, a, body_b, began);
+            self.scripts.touched(&mut self.world, b, body_a, began);
+        }
+        contacts.impacts
+    }
+
+    fn run_scripts(&mut self, dt: f32) {
+        let players = self.players.values().map(|player| player.entity);
+        self.scripts.set_players(players);
+        for player in self.players.values_mut() {
+            if !std::mem::take(&mut player.uses) {
+                continue;
+            }
+            let target = self.world.get::<LooksAt>(player.entity).map(|at| at.0);
+            if let Some(target) = target.filter(|&target| self.world.has::<Usable>(target)) {
+                self.scripts.used(&mut self.world, target, player.entity);
+            }
+        }
+        self.scripts.tick(&mut self.world, dt);
+    }
+
+    fn look_around(&mut self) {
+        for player in self.players.values() {
+            let (Some(place), Some(character)) = (
+                self.world.get::<Transform>(player.entity).map(|p| *p),
+                self.world
+                    .get::<Character>(player.entity)
+                    .map(|character| character.eye_height()),
+            ) else {
+                continue;
+            };
+            let eyes = place.translation + Vec3::Y * character;
+            let direction = place.rotation * Quat::from_rotation_x(player.pitch) * Vec3::NEG_Z;
+            let seen = self.physics.look(eyes, direction, REACH, player.entity);
+            let target = seen.and_then(|(entity, _)| self.usable(entity));
+            let now = LooksAt(target.unwrap_or(Entity::NONE));
+            let before = self.world.get::<LooksAt>(player.entity).map(|at| *at);
+            if before != Some(now) {
+                self.world.insert(player.entity, now);
+            }
+        }
+    }
+
+    fn usable(&self, entity: Entity) -> Option<Entity> {
+        let mut next = entity;
+        for _ in 0..DEEPEST_FAMILY {
+            if self.world.has::<Usable>(next) {
+                return Some(next);
+            }
+            next = self.world.get::<Parent>(next)?.0;
+        }
+        None
     }
 
     fn welcome(&mut self, now: Duration) {
@@ -150,14 +252,20 @@ impl GameServer {
             match event {
                 PeerEvent::Joined(id) => {
                     if let Some((player, start)) = self.spawn_player(id) {
-                        self.players.insert(id, (player, start));
+                        let seat = Player {
+                            entity: player,
+                            start,
+                            pitch: 0.0,
+                            uses: false,
+                        };
+                        self.players.insert(id, seat);
                         self.net.set_player(id, Some(player));
                     }
                     log::info!("player {} joined, {} here", id.0, self.net.peers().count());
                 }
                 PeerEvent::Left(id, reason) => {
-                    if let Some((player, _)) = self.players.remove(&id) {
-                        self.world.despawn(player);
+                    if let Some(player) = self.players.remove(&id) {
+                        despawn_tree(&mut self.world, player.entity);
                     }
                     log::info!(
                         "player {} left ({reason}), {} here",
@@ -172,7 +280,11 @@ impl GameServer {
     fn take_starts(&mut self) -> Vec<Start> {
         let mut entities = Vec::new();
         self.world
-            .each::<(&Character, &Transform)>(|entity, (_, place)| entities.push((entity, *place)));
+            .each::<(&Character, &Transform)>(|entity, (_, place)| {
+                if self.places.contains(&entity) {
+                    entities.push((entity, *place));
+                }
+            });
         entities
             .into_iter()
             .map(|(entity, place)| {
@@ -221,7 +333,8 @@ impl GameServer {
     }
 
     fn listen_to_players(&mut self) {
-        for (&id, &(player, _)) in &self.players {
+        for (&id, seat) in &mut self.players {
+            let player = seat.entity;
             let input = match self.net.next_input(id) {
                 NextInput::Ready(input) => Some(input),
                 NextInput::Missing => None,
@@ -233,6 +346,10 @@ impl GameServer {
             self.world.remove::<Paused>(player);
             let character = input.map(|input| input.character()).unwrap_or_default();
             self.world.insert::<CharacterInput>(player, character);
+            if let Some(input) = input {
+                seat.pitch = input.pitch.clamp(-STEEPEST, STEEPEST);
+                seat.uses |= input.interact;
+            }
             if let Some(input) = input
                 && let Some(mut place) = self.world.get_mut::<Transform>(player)
             {
@@ -242,7 +359,12 @@ impl GameServer {
     }
 
     fn catch_the_fallen(&mut self) {
-        for &(player, start) in self.players.values() {
+        for &Player {
+            entity: player,
+            start,
+            ..
+        } in self.players.values()
+        {
             let mut fell = false;
             if let Some(mut place) = self.world.get_mut::<Transform>(player)
                 && place.translation.y < LOWEST_PLAYER

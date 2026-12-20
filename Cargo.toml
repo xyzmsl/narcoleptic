@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 default-members = ["player"]
-members = ["crates/assets", "crates/core", "crates/ecs", "crates/macros", "crates/scene", "crates/render", "crates/physics", "crates/audio", "crates/net", "crates/runtime", "server", "player"]
+members = ["crates/assets", "crates/core", "crates/ecs", "crates/macros", "crates/scene", "crates/render", "crates/physics", "crates/audio", "crates/net", "crates/runtime", "crates/script", "server", "player"]
 
 [workspace.package]
 version = "0.1.0"
@@ -20,12 +20,14 @@ narcoleptic-physics = { path = "crates/physics" }
 narcoleptic-audio = { path = "crates/audio" }
 narcoleptic-net = { path = "crates/net" }
 narcoleptic-runtime = { path = "crates/runtime" }
+narcoleptic-script = { path = "crates/script" }
 server = { path = "server" }
 
 wgpu = "30"
 winit = { version = "0.30.13", features = ["serde"] }
 gilrs = { version = "0.11", features = ["serde-serialize"] }
 rapier3d = "0.36"
+mlua = { version = "0.12", features = ["luau"] }
 kira = { version = "0.12", default-features = false, features = ["cpal", "ogg", "vorbis", "wav", "pcm"] }
 egui = { version = "0.38", features = ["default_fonts"] }
 egui-wgpu = { version = "0.38", default-features = false }

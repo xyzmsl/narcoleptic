@@ -12,8 +12,17 @@ impl Demo {
     fn new(name: &str) -> Self {
         let folder =
             std::env::temp_dir().join(format!("narcoleptic-{name}-{}", std::process::id()));
-        fs::create_dir_all(&folder).unwrap();
-        for file in ["demo.glb", "player.glb", "demo.scene.ron"] {
+        fs::create_dir_all(folder.join("scripts")).unwrap();
+        for file in [
+            "demo.glb",
+            "player.glb",
+            "props.glb",
+            "demo.scene.ron",
+            "scripts/door.luau",
+            "scripts/coin.luau",
+            "scripts/coin.client.luau",
+            "scripts/player.client.luau",
+        ] {
             fs::copy(Path::new(ASSETS).join(file), folder.join(file)).unwrap();
         }
         Self(folder)

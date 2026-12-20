@@ -11,6 +11,7 @@ use rapier3d::{
 use crate::math::{from_rapier, to_rapier};
 
 const GAP: f32 = 0.02;
+const EYES_BELOW_TOP: f32 = 0.12;
 
 #[derive(Debug, Clone, PartialEq, Component)]
 pub struct Character {
@@ -43,14 +44,18 @@ impl Default for Character {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+impl Character {
+    pub fn eye_height(&self) -> f32 {
+        self.height - EYES_BELOW_TOP
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Component)]
 pub struct CharacterInput {
     pub direction: Vec3,
     pub run: bool,
     pub jump: bool,
 }
-
-impl Component for CharacterInput {}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Paused;
