@@ -82,3 +82,9 @@ Some useful components. `assets/demo.scene.ron` has examples of all of them:
 | `server` | The rules of the game, and the dedicated server |
 | `assets` | The demo scene, its scripts and sounds, and the controls |
 | `tools` | Scripts that make the demo's models and sounds |
+
+## License
+
+You can use Narcoleptic under the [MIT license](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), whichever you prefer. This includes the demo. Games you make with it are yours, and they can be free or commercial.
+
+Unless you say otherwise, contributions you submit are licensed in the same two ways.

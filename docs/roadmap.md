@@ -172,7 +172,7 @@ Sizes are relative: S, M, L. A phase is finished when its "Done when" line is tr
 - [ ] Guides for a first 3D game and a first 2D game
 - [ ] Downloads of the editor for Linux and Windows
 - [ ] Automatic tests on GitHub for every change
-- [ ] A license, so that others may use the engine
+- [x] A license, so that others may use the engine
 
 ## Unscheduled
 
