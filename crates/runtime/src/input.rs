@@ -4,6 +4,8 @@ pub use gilrs::Button as PadButton;
 use glam::Vec2;
 pub use winit::{event::MouseButton, keyboard::KeyCode};
 
+use crate::ButtonSource;
+
 #[derive(Debug, Default)]
 pub struct Input {
     keys: Buttons<KeyCode>,
@@ -64,6 +66,13 @@ impl Input {
 
     pub fn pad_button_pressed(&self, button: PadButton) -> bool {
         self.pad_buttons.pressed.contains(&button)
+    }
+
+    pub fn newly_pressed(&self) -> Option<ButtonSource> {
+        let key = self.keys.pressed.iter().map(|key| ButtonSource::Key(*key));
+        let pad = self.pad_buttons.pressed.iter();
+        key.chain(pad.map(|button| ButtonSource::Pad(*button)))
+            .next()
     }
 
     pub fn left_stick(&self) -> Vec2 {

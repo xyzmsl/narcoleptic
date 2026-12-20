@@ -503,3 +503,82 @@ fn looking_finds_the_first_solid_thing() {
     assert!(sim.physics.look(eyes, Vec3::NEG_X, 2.5, walker).is_none());
     assert!(sim.physics.look(eyes, Vec3::ZERO, 2.5, walker).is_none());
 }
+
+#[test]
+fn gravity_can_be_chosen() {
+    let mut heights = Vec::new();
+    for gravity in [0.0, 1.62, 9.81] {
+        let mut sim = Sim::new();
+        sim.physics.set_gravity(gravity);
+        let ball = sim.crate_at(Vec3::Y * 50.0);
+        let player = sim.character(Vec3::X * 5.0);
+        sim.run(1.0);
+        let fallen = 50.0 - sim.at(ball).y;
+        near(fallen, gravity * 0.5, gravity * 0.02 + 1e-4);
+        sim.world.get_mut::<CharacterInput>(player).unwrap().jump = true;
+        sim.run(DT);
+        sim.world.get_mut::<CharacterInput>(player).unwrap().jump = false;
+        let mut highest = 0.0_f32;
+        for _ in 0..180 {
+            sim.run(DT);
+            highest = highest.max(sim.at(player).y);
+        }
+        assert!(sim.at(player).is_finite());
+        heights.push(highest);
+    }
+    let wanted = Character::default().jump_height;
+    near(heights[1], wanted, 0.1);
+    near(heights[2], wanted, 0.1);
+}
+
+#[test]
+fn a_changed_model_changes_the_collider() {
+    let mut sim = Sim::new();
+    let slab = |height: f32| {
+        let corner = |x: f32, y: f32, z: f32| Vertex {
+            position: Vec3::new(x, y, z),
+            normal: Vec3::Y,
+            uv: glam::Vec2::ZERO,
+        };
+        let vertices = [0.0, height]
+            .into_iter()
+            .flat_map(|y| {
+                [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, z)| corner(x, y, z))
+            })
+            .collect();
+        Model {
+            meshes: vec![Mesh {
+                name: "Slab".into(),
+                parts: vec![MeshPart {
+                    vertices,
+                    indices: vec![0, 1, 2, 4, 5, 6],
+                    material: 0,
+                }],
+            }],
+            ..Default::default()
+        }
+    };
+    sim.assets.add_model("slab", slab(1.0));
+    sim.world.spawn((
+        Transform::default(),
+        Collider {
+            shape: ColliderShape::Hull,
+            ..Default::default()
+        },
+        MeshRenderer {
+            file: "slab".into(),
+            mesh: "Slab".into(),
+        },
+    ));
+    let height = |sim: &Sim| {
+        let found = sim
+            .physics
+            .look(Vec3::Y * 10.0, Vec3::NEG_Y, 20.0, Entity::NONE);
+        10.0 - found.unwrap().1
+    };
+    sim.run(0.1);
+    near(height(&sim), 1.0, 0.01);
+    sim.assets.add_model("slab", slab(3.0));
+    sim.run(0.1);
+    near(height(&sim), 3.0, 0.01);
+}

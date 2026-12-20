@@ -4,9 +4,33 @@
 cargo run -p editor
 ```
 
-This opens the demo. To open another scene, add its file: `cargo run -p editor -- assets/my_level.scene.ron`. If the file doesn't exist, you start with a floor, a sun, a sky and a player, and the file is created when you save.
+Here you create a project, open one, or try the demo. To open a project directly, add its folder: `cargo run -p editor -- demo`.
 
-A scene has to be in the same folder as its models, sounds and scripts.
+## Projects
+
+A project is a folder with everything that belongs to a game:
+
+| | |
+|---|---|
+| `project.ron` | The settings: name, first scene, number of players, gravity and so on |
+| `controls.ron` | Keys and gamepad buttons |
+| `*.scene.ron` | The levels. They have to be directly in the project's folder |
+| `*.glb`, `scripts`, `sounds` | Models, scripts and sounds. You can sort models and sounds into folders |
+| `.cooked`, `.narcoleptic` | Made by the engine. You can delete them at any time |
+
+What you choose for a new project only fills in the settings. Change them with **Project → Settings**. Choices for 2D and for different looks will appear there when the engine supports them.
+
+## Exporting
+
+**Project → Export** makes a folder that runs on its own. Give the whole folder to others. They need a graphics card that supports Vulkan.
+
+- The game contains scenes, scripts, sounds and prepared models, but not your `.glb` and `.blend` files. Anyone can read the scripts and scenes.
+- When the editor runs from source, it builds the programs first. That takes a few minutes the first time. You can continue working, but keep the editor open. For Windows games on Linux, you need what the [readme](../README.md) lists for Windows builds.
+- Linux games need a system that is about as new as the one they were built on.
+- Playing together has no menu yet. Start the game from a terminal with `--host`, or `--connect ADDRESS`.
+- If something goes wrong, look at `logs` in `~/.local/share/narcoleptic`, or `%APPDATA%\narcoleptic` on Windows.
+
+The same works without a window: `cargo run -p editor -- my_game --export FOLDER --for linux,windows --server`.
 
 ## Building a level
 
@@ -41,8 +65,8 @@ If several objects are selected, they move, rotate and scale together, but **Pro
 
 ## Good to know
 
-- New files show up by themselves, but a model that you export again is only reloaded when you restart the editor.
-- Scripts are written in your own code editor. While playing, changes to them apply at once.
+- New files show up by themselves, and models that you export again from Blender are reloaded, also while playing.
+- Scripts are written in your own code editor. Double-click a script to open it. While playing, changes to it apply at once.
 - Scene files stay readable text. The editor leaves out values that are at their default, and doesn't keep comments.
 - If another program changes the scene file, the editor asks before replacing it.
 - If the game crashes while you play, the editor keeps running and your scene is safe.

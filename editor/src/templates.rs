@@ -68,6 +68,12 @@ impl Parts {
     }
 }
 
+impl From<SavedEntity> for Parts {
+    fn from(entity: SavedEntity) -> Self {
+        Self(entity)
+    }
+}
+
 impl Template {
     pub fn build(self, ground: Vec3) -> SavedEntity {
         let shape = |mesh: &str| MeshRenderer {

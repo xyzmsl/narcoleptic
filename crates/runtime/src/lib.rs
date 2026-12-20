@@ -5,7 +5,7 @@ mod input;
 mod overlay;
 mod windowed;
 
-pub use controls::Controls;
+pub use controls::{ButtonSource, Controls, StickSource, key_name};
 pub use egui;
 pub use fly_camera::{FlyCamera, STEEPEST_PITCH};
 pub use input::{Input, KeyCode, MouseButton, PadButton};
@@ -13,10 +13,15 @@ pub use narcoleptic_render::{Area, Camera, Frame};
 pub use windowed::{WindowOptions, run};
 
 pub use narcoleptic_core::TICK_RATE;
+use std::rc::Rc;
+
+use narcoleptic_assets::Assets;
 use narcoleptic_ecs::World;
 use narcoleptic_scene::update_transforms;
 
 pub trait Game {
+    fn assets(&self) -> Rc<Assets>;
+
     fn tick(&mut self, world: &mut World, dt: f32);
 
     fn update(&mut self, world: &World, dt: f32, input: &Input);

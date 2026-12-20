@@ -228,11 +228,36 @@ fn strangers_are_turned_away_politely() {
         (client.status(), client)
     };
     let closed = |reason: &str| Status::Closed(reason.into());
-    let different = closed("this server runs a different version of the game");
+    let different = closed("this server runs a different version of the engine");
     assert_eq!(try_to_join(&other).0, different);
     let (status, _stays) = try_to_join(&registry);
     assert_eq!(status, Status::Connected);
     assert_eq!(try_to_join(&registry).0, closed("the server is full"));
+
+    let mut server = Server::new(&registry, 8);
+    server.set_rules(Rules {
+        game: 1,
+        ..Default::default()
+    });
+    for (game, welcome) in [(1, true), (2, false)] {
+        let (here, there) = local_pair();
+        server.add(here, Duration::ZERO);
+        let rules = Rules {
+            game,
+            ..Default::default()
+        };
+        let mut client = Client::with_rules(there, &registry, rules);
+        client.send(Duration::ZERO, PlayerInput::default());
+        server.receive(Duration::ZERO);
+        server.send(&mut World::new());
+        client.receive(&mut World::new(), &assets, DT);
+        let expected = if welcome {
+            Status::Connected
+        } else {
+            closed("this server runs a different game")
+        };
+        assert_eq!(client.status(), expected);
+    }
 }
 
 #[test]

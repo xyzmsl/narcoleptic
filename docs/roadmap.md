@@ -83,15 +83,16 @@ Sizes are relative: S, M, L. A phase is finished when its "Done when" line is tr
 
 **Done when:** you can create two different games in the editor and give someone a playable copy of each, without touching the engine's code.
 
-- [ ] A project folder with a settings file: name, first scene, 2D or 3D, look, number of players, gravity, controls
-- [ ] Start screen in the editor: new project, open project, recent projects
-- [ ] Choices for a new project, which fill in its settings and first scene. Choices appear once the engine supports them
-- [ ] Project settings in the editor, so that every choice can be changed later
-- [ ] Move rules out of the engine and into the project: reach, fall limits, footstep and impact sounds, number of players
-- [ ] Turn the demo into a project
-- [ ] Export a project as a Linux or Windows folder that runs by itself
-- [ ] Create scripts from the editor, and type definitions so that code editors can complete and check them
-- [ ] Reload models while the editor or the game runs
+- [x] A project folder with a settings file: name, first scene, number of players, gravity, reach, fall limits, sounds, controls. 2D and looks are added in phases 10 and 12
+- [x] Start screen in the editor: new project, open project, recent projects
+- [x] Choices for a new project, which fill in its settings and first scene. Choices appear once the engine supports them
+- [x] Project settings in the editor, so that every choice can be changed later
+- [x] Move rules out of the engine and into the project: reach, fall limits, footstep and impact sounds, number of players
+- [x] Turn the demo into a project
+- [x] Export a project as a Linux or Windows folder that runs by itself
+- [x] Create scripts from the editor, and type definitions so that code editors can complete them
+- [ ] Try the type definitions in a code editor, and turn on checking for mistakes
+- [x] Reload models while the editor or the game runs
 - [ ] Test an exported game on a real Windows PC
 
 ## Phase 8: Gameplay from scripts (L)
@@ -171,6 +172,8 @@ Sizes are relative: S, M, L. A phase is finished when its "Done when" line is tr
 - [ ] Notice when a player has different models or scripts, or send them
 - [ ] Guides for a first 3D game and a first 2D game
 - [ ] Downloads of the editor for Linux and Windows
+- [ ] Linux exports that also run on older systems. For now they need a system as new as the one they were built on
+- [ ] A menu in exported games to host and join
 - [ ] Automatic tests on GitHub for every change
 - [x] A license, so that others may use the engine
 

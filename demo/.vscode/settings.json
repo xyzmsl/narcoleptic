@@ -1,0 +1,7 @@
+{
+    "files.associations": { "*.ron": "ron" },
+    "luau-lsp.platform.type": "standard",
+    "luau-lsp.types.definitionFiles": {
+        "@narcoleptic": ".narcoleptic/types.d.luau"
+    }
+}

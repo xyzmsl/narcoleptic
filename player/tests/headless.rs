@@ -4,7 +4,7 @@ use std::{
     process::Command,
 };
 
-const ASSETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../assets");
+const ASSETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../demo");
 
 struct Demo(PathBuf);
 
@@ -174,4 +174,33 @@ fn problems_are_reported_with_their_place() {
         assert!(!output.status.success());
         assert!(hints.iter().all(|hint| log.contains(hint)), "{log}");
     }
+}
+
+#[test]
+fn an_exported_game_starts_by_itself() {
+    let demo = Demo::new("exported");
+    let game = demo.0.join("game");
+    fs::create_dir_all(game.join("scripts")).unwrap();
+    let project = fs::read_to_string(Path::new(ASSETS).join("project.ron")).unwrap();
+    fs::write(game.join("project.ron"), project).unwrap();
+    for file in ["demo.glb", "player.glb", "props.glb", "demo.scene.ron"] {
+        fs::rename(demo.0.join(file), game.join(file)).unwrap();
+    }
+    let ending = std::env::consts::EXE_SUFFIX;
+    let program = demo.0.join(format!("My game{ending}"));
+    fs::copy(env!("CARGO_BIN_EXE_player"), &program).unwrap();
+    let elsewhere = std::env::temp_dir();
+    let saved = demo.0.join("later.ron");
+    let output = Command::new(&program)
+        .current_dir(&elsewhere)
+        .env("XDG_DATA_HOME", demo.0.join("data"))
+        .env("APPDATA", demo.0.join("data"))
+        .args(["--ticks", "60", "--save"])
+        .arg(&saved)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(saved.exists());
+    let log = fs::read_to_string(demo.0.join("data/narcoleptic/logs/My game.txt")).unwrap();
+    assert!(log.contains("simulated 1.0 s"), "{log}");
 }

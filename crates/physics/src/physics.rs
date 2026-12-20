@@ -51,6 +51,7 @@ pub struct Physics {
     colliders: BTreeMap<Entity, Attached>,
     walkers: BTreeMap<Entity, Walker>,
     meshes: HashMap<MeshKey, Option<SharedShape>>,
+    generation: u64,
     touching: BTreeMap<[(u32, u32); 2], Touch>,
 }
 
@@ -84,6 +85,10 @@ impl Physics {
             follows: true,
             ..Self::default()
         }
+    }
+
+    pub fn set_gravity(&mut self, gravity: f32) {
+        self.world.gravity = to_rapier(Vec3::NEG_Y * gravity);
     }
 
     pub fn follow(&mut self, world: &mut World, assets: &Assets) {
@@ -254,7 +259,24 @@ impl Physics {
         }
     }
 
+    fn forget_old_models(&mut self, assets: &Assets) {
+        let generation = assets.generation();
+        if self.generation == generation {
+            return;
+        }
+        self.generation = generation;
+        self.meshes.clear();
+        let physics = &mut self.world;
+        self.colliders.retain(|_, attached| {
+            if attached.mesh.is_some() {
+                physics.remove_collider(attached.handle);
+            }
+            attached.mesh.is_none()
+        });
+    }
+
     fn update_colliders(&mut self, world: &World, assets: &Assets) {
+        self.forget_old_models(assets);
         let mut found = Vec::new();
         world.each::<(&Collider, &Transform, Option<&MeshRenderer>)>(
             |entity, (settings, _, mesh)| {

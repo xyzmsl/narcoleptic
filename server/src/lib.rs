@@ -2,7 +2,7 @@ mod game;
 
 use std::path::PathBuf;
 
-pub use game::{GameEvent, GameServer, Spin};
+pub use game::{GameEvent, GameServer, Spin, rules};
 
 use narcoleptic_ecs::Registry;
 

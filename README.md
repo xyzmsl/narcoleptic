@@ -3,8 +3,9 @@
 Narcoleptic is a 3D game engine written in Rust. It has a level editor, physics, sound, multiplayer and Luau scripts, and uses models from Blender. See the [editor guide](docs/editor.md), the [scripting guide](docs/scripting.md), the [plan](docs/plan.md) and the [roadmap](docs/roadmap.md).
 
 ```sh
-cargo run                                      # run the demo scene
-cargo run -p editor                            # build levels
+cargo run                                      # run the demo
+cargo run -- my_game                           # run the project in this folder
+cargo run -p editor                            # create games
 cargo run -- my_model.glb                      # look at your own model
 cargo run -- --help                            # all options
 cargo test --workspace                         # some tests need a GPU
@@ -27,7 +28,7 @@ Building needs a C++ compiler, for Luau. The Windows build needs `mingw-w64-gcc`
 | Debug overlay | F1 | |
 | Full screen | F11 | |
 
-To change them, edit `assets/controls.ron`. Scenes without a `Character` start out flying, and there you hold the right mouse button to look.
+Every project has its own, which you can change in the editor under **Project → Settings**. Flying has to be turned on there too, as it is in the demo. Scenes without a `Character` start out flying, and there you hold the right mouse button to look.
 
 ## Playing together
 
@@ -37,21 +38,21 @@ cargo run -p server                       # only a server, without a window
 cargo run -- --connect 192.168.1.20       # join either of them
 ```
 
-- Up to 8 people can play. Servers use UDP port 27600. To let people join over the internet, forward that port in your router.
+- The project settings say how many can play. Servers use UDP port 27600. To let people join over the internet, forward that port in your router.
 - Everyone needs the same version of the game, and the same models and scripts.
 - Anyone who can reach the port can join, because there are no passwords yet.
 - The first visit to a server remembers its fingerprint. If it changes later, the connection is refused.
 - `--lag 100 --loss 2` pretends to have a bad connection, to try out how that feels.
 
-## Making a scene
+## Making a game
 
-Start the [editor](docs/editor.md) and save a new scene, or open an existing one.
+Start the [editor](docs/editor.md) and create a project. It can also export the game as a folder that runs on its own, for Linux and Windows.
 
-To use your own models, export them from Blender as glTF 2.0 (`.glb`) into the same folder as the scene, and drag them into the view. Turn on **Punctual Lights** and **Cameras** in the export to include those. Sun and point lights are supported.
+To use your own models, export them from Blender as glTF 2.0 (`.glb`) into the folder of the project, and drag them into the view. Turn on **Punctual Lights** and **Cameras** in the export to include those. Sun and point lights are supported.
 
 Scenes are text files, so you can also edit them by hand.
 
-Some useful components. `assets/demo.scene.ron` has examples of all of them:
+Some useful components. `demo/demo.scene.ron` has examples of all of them:
 
 | Component | Effect |
 |---|---|
@@ -69,6 +70,7 @@ Some useful components. `assets/demo.scene.ron` has examples of all of them:
 | `crates/core` | Code that needs neither a window nor a GPU |
 | `crates/ecs` | The world: entities, components and their descriptions |
 | `crates/macros` | `#[derive(Component)]` |
+| `crates/project` | Project settings |
 | `crates/assets` | Models, the glTF loader and cooked files |
 | `crates/scene` | Built-in components, parents and scene files |
 | `crates/physics` | Solid things and characters |
@@ -77,10 +79,10 @@ Some useful components. `assets/demo.scene.ron` has examples of all of them:
 | `crates/script` | Luau scripts |
 | `crates/render` | The renderer |
 | `crates/runtime` | Window, main loop, controls and debug overlay |
-| `editor` | The level editor |
+| `editor` | The editor, which also creates and exports projects |
 | `player` | The program that runs a scene, with or without a window |
 | `server` | The rules of the game, and the dedicated server |
-| `assets` | The demo scene, its scripts and sounds, and the controls |
+| `demo` | The demo project |
 | `tools` | Scripts that make the demo's models and sounds |
 
 ## License

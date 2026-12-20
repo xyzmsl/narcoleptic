@@ -1,0 +1,16 @@
+(
+    name: "Narcoleptic demo",
+    first_scene: "demo.scene.ron",
+    players: 8,
+    gravity: 9.81,
+    reach: 2.5,
+    lowest_player: -20.0,
+    lowest_object: -100.0,
+    free_camera: true,
+    sounds: (
+        step: "sounds/step.wav",
+        jump: "sounds/jump.wav",
+        land: "sounds/land.wav",
+        impact: "sounds/impact.wav",
+    ),
+)

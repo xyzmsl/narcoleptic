@@ -2,32 +2,48 @@ use std::{cell::RefCell, collections::BTreeMap, collections::HashSet};
 
 use anyhow::Result;
 use glam::Vec2;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{Input, KeyCode, MouseButton, input::PadButton};
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Controls {
-    mouse_sensitivity: f32,
-    stick_speed: f32,
-    dead_zone: f32,
-    invert_y: bool,
-    buttons: BTreeMap<String, Vec<ButtonSource>>,
-    sticks: BTreeMap<String, Vec<StickSource>>,
+    pub mouse_sensitivity: f32,
+    pub stick_speed: f32,
+    pub dead_zone: f32,
+    pub invert_y: bool,
+    pub buttons: BTreeMap<String, Vec<ButtonSource>>,
+    pub sticks: BTreeMap<String, Vec<StickSource>>,
     #[serde(skip)]
     missing: RefCell<HashSet<String>>,
 }
 
-#[derive(Debug, Deserialize)]
-enum ButtonSource {
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum ButtonSource {
     Key(KeyCode),
     Mouse(MouseButton),
     Pad(PadButton),
 }
 
-#[derive(Debug, Deserialize)]
-enum StickSource {
+impl ButtonSource {
+    pub fn name(&self) -> String {
+        match self {
+            Self::Key(key) => key_name(*key),
+            Self::Mouse(button) => format!("{button:?} mouse"),
+            Self::Pad(button) => format!("Pad {button:?}"),
+        }
+    }
+}
+
+pub fn key_name(key: KeyCode) -> String {
+    let name = format!("{key:?}");
+    let short = name.strip_prefix("Key").or(name.strip_prefix("Digit"));
+    short.unwrap_or(&name).to_owned()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum StickSource {
     Keys {
         up: KeyCode,
         left: KeyCode,
@@ -43,16 +59,17 @@ impl Controls {
         Ok(ron::from_str(text)?)
     }
 
+    pub fn write(&self) -> Result<String> {
+        let style = ron::ser::PrettyConfig::new().new_line("\n").depth_limit(2);
+        Ok(ron::ser::to_string_pretty(self, style)? + "\n")
+    }
+
     pub fn key_for(&self, action: &str) -> Option<String> {
         self.sources(&self.buttons, action)
             .iter()
             .find_map(|source| match source {
-                ButtonSource::Key(key) => Some(format!("{key:?}")),
+                ButtonSource::Key(key) => Some(key_name(*key)),
                 _ => None,
-            })
-            .map(|key| {
-                let short = key.strip_prefix("Key").or(key.strip_prefix("Digit"));
-                short.unwrap_or(&key).to_owned()
             })
     }
 
@@ -211,6 +228,16 @@ pub(crate) mod tests {
         assert!(controls.look(&input, 0.5).distance(Vec2::Y) < 1e-5);
         controls.invert_y = true;
         assert!(controls.look(&input, 0.5).distance(Vec2::NEG_Y) < 1e-5);
+    }
+
+    #[test]
+    fn controls_survive_saving() {
+        let controls = Controls::parse(EXAMPLE).unwrap();
+        let text = controls.write().unwrap();
+        let again = Controls::parse(&text).unwrap();
+        assert_eq!(again.buttons, controls.buttons);
+        assert_eq!(again.sticks, controls.sticks);
+        assert_eq!(again.write().unwrap(), text);
     }
 
     #[test]

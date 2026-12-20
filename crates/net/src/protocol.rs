@@ -3,7 +3,7 @@ use narcoleptic_ecs::{ComponentInfo, Registry};
 use narcoleptic_physics::CharacterInput;
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 pub const MAX_DATAGRAM: usize = 1100;
 pub const MAX_INPUTS_PER_PACKET: usize = 30;
 
@@ -31,9 +31,28 @@ impl PlayerInput {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rules {
+    pub game: u32,
+    pub gravity: f32,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self {
+            game: 0,
+            gravity: 9.81,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub enum ToServer {
-    Hello { protocol: u32, components: u32 },
+    Hello {
+        protocol: u32,
+        components: u32,
+        game: u32,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]

@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::Model;
 
+pub type Loaded = (Model, Vec<PathBuf>);
+
 const VERSION: u32 = 1;
 const MAGIC: [u8; 4] = *b"NRCL";
 
@@ -65,7 +67,7 @@ pub fn write(cooked: &Path, folder: &Path, sources: &[PathBuf], model: &Model) -
     Ok(())
 }
 
-pub fn read(cooked: &Path, folder: &Path, source: &Path) -> Result<Option<Model>> {
+pub fn read(cooked: &Path, folder: &Path, source: &Path) -> Result<Option<Loaded>> {
     let bytes = fs::read(cooked)?;
     let (header, body): (Header, _) = postcard::take_from_bytes(&bytes)?;
     ensure!(header.magic == MAGIC, "not a cooked file");
@@ -82,5 +84,7 @@ pub fn read(cooked: &Path, folder: &Path, source: &Path) -> Result<Option<Model>
         crc32fast::hash(body) == header.checksum,
         "the file is damaged"
     );
-    Ok(Some(postcard::from_bytes(body)?))
+    let sources = header.sources.iter();
+    let sources = sources.map(|source| folder.join(&source.path)).collect();
+    Ok(Some((postcard::from_bytes(body)?, sources)))
 }

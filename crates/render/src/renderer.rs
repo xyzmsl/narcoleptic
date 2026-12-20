@@ -414,6 +414,7 @@ impl Renderer {
     }
 
     fn collect(&mut self, gpu: &Gpu, assets: &Assets, world: &World, frame: &Frame) -> Visible {
+        self.models.refresh(assets);
         let mut visible = Visible::default();
         world.each::<(&MeshRenderer, &GlobalTransform, Without<Hidden>)>(
             |_, (renderer, transform, ())| {

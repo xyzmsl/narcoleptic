@@ -6,7 +6,7 @@ use std::{
 use narcoleptic_assets::{Assets, SHAPES};
 use narcoleptic_runtime::egui::{self, Ui};
 
-const REFRESH: Duration = Duration::from_secs(2);
+const REFRESH: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
@@ -24,6 +24,12 @@ impl Item {
             Self::Model(file) | Self::Sound(file) | Self::Script(file) | Self::Scene(file) => file,
         }
     }
+}
+
+pub enum FileAction {
+    Open(Item),
+    Edit(String),
+    NewScript,
 }
 
 pub struct Files {
@@ -49,10 +55,12 @@ impl Files {
         files
     }
 
-    pub fn refresh(&mut self) {
-        if self.read.elapsed() > REFRESH {
+    pub fn refresh(&mut self) -> bool {
+        let due = self.read.elapsed() > REFRESH;
+        if due {
             self.read();
         }
+        due
     }
 
     pub fn read(&mut self) {
@@ -86,8 +94,8 @@ impl Files {
         meshes.map(|mesh| mesh.name.clone()).collect()
     }
 
-    pub fn show(&self, ui: &mut Ui) -> Option<Item> {
-        let mut opened = None;
+    pub fn show(&self, ui: &mut Ui) -> Option<FileAction> {
+        let mut action = None;
         let mut entry = |ui: &mut Ui, item: Item, hint: &str| {
             let label = egui::Button::selectable(false, item.name())
                 .sense(egui::Sense::click_and_drag())
@@ -100,9 +108,13 @@ impl Files {
                 }
             }
             if response.double_clicked() {
-                opened = Some(item);
+                action = Some(match item {
+                    Item::Script(file) => FileAction::Edit(file),
+                    item => FileAction::Open(item),
+                });
             }
         };
+        let mut new_script = false;
         let add = "Drag into the view, or double-click to add";
         ui.horizontal_wrapped(|ui| {
             ui.weak("Drag things into the view, or double-click them.");
@@ -131,16 +143,20 @@ impl Files {
         });
         section(ui, "Scripts", |ui| {
             for file in &self.scripts {
-                let hint = "Drag onto an object to add it there";
+                let hint = "Drag onto an object to add it there, or double-click to edit";
                 entry(ui, Item::Script(file.clone()), hint);
             }
+            new_script = ui.small_button("➕ New script…").clicked();
         });
         section(ui, "Sounds", |ui| {
             for file in &self.sounds {
                 entry(ui, Item::Sound(file.clone()), add);
             }
         });
-        opened
+        if new_script {
+            action = Some(FileAction::NewScript);
+        }
+        action
     }
 }
 
@@ -151,9 +167,20 @@ fn section(ui: &mut Ui, title: &str, contents: impl FnOnce(&mut Ui)) {
 }
 
 pub fn scene_file(name: &str) -> Option<String> {
+    named(name, ".scene.ron")
+}
+
+pub fn script_file(name: &str, client: bool) -> Option<String> {
+    let name = name.trim().trim_end_matches(".luau");
+    let name = name.trim_end_matches(".client");
+    let ending = if client { ".client.luau" } else { ".luau" };
+    Some(format!("scripts/{}", named(name, ending)?))
+}
+
+fn named(name: &str, ending: &str) -> Option<String> {
     let name = name.trim();
-    let name = name.strip_suffix(".scene.ron").unwrap_or(name);
+    let name = name.strip_suffix(ending).unwrap_or(name);
     let allowed = |c: char| c.is_alphanumeric() || " -_().".contains(c);
     let fits = !name.is_empty() && !name.starts_with('.') && name.chars().all(allowed);
-    fits.then(|| format!("{name}.scene.ron"))
+    fits.then(|| format!("{name}{ending}"))
 }

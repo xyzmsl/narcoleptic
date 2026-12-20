@@ -5,10 +5,11 @@ use glam::{Quat, Vec3};
 use narcoleptic_assets::Assets;
 use narcoleptic_core::TICK_RATE;
 use narcoleptic_ecs::{Component, Entity, Registry, Value, World};
-use narcoleptic_net::{Connection, Listener, NextInput, PeerEvent, PeerId, Server};
+use narcoleptic_net::{Connection, Listener, NextInput, PeerEvent, PeerId, Rules, Server};
 use narcoleptic_physics::{
     Character, CharacterInput, CharacterMotion, Impact, Paused, Physics, RigidBody, Touch,
 };
+use narcoleptic_project::Project;
 use narcoleptic_scene::{
     Environment, LooksAt, Name, Parent, Transform, Usable, despawn_tree, load_scene_file,
     save_scene_file, spawn_model,
@@ -16,11 +17,8 @@ use narcoleptic_scene::{
 use narcoleptic_script::{ScriptRunner, Side, Sound};
 use serde::{Deserialize, Serialize};
 
-const LOWEST_PLAYER: f32 = -20.0;
-const LOWEST_THING: f32 = -100.0;
 const QUIETEST_IMPACT: f32 = 0.6;
 const MOST_IMPACTS: usize = 8;
-const REACH: f32 = 2.5;
 const STEEPEST: f32 = std::f32::consts::FRAC_PI_2;
 const DEEPEST_FAMILY: usize = 64;
 
@@ -68,6 +66,7 @@ pub struct GameServer {
     pub world: World,
     registry: Registry,
     assets: Rc<Assets>,
+    project: Project,
     physics: Physics,
     net: Server,
     scripts: ScriptRunner,
@@ -77,7 +76,7 @@ pub struct GameServer {
 }
 
 impl GameServer {
-    pub fn open(scene: &Path, assets: Rc<Assets>, most_players: usize) -> Result<Self> {
+    pub fn open(scene: &Path, assets: Rc<Assets>, project: &Project) -> Result<Self> {
         let registry = crate::registry();
         let mut world = World::new();
         match scene.extension().and_then(|extension| extension.to_str()) {
@@ -94,20 +93,25 @@ impl GameServer {
             }
             _ => bail!("{} is not a .ron, .glb or .gltf file", scene.display()),
         }
-        Ok(Self::new(world, registry, assets, most_players))
+        Ok(Self::new(world, registry, assets, project))
     }
 
-    pub fn new(world: World, registry: Registry, assets: Rc<Assets>, most_players: usize) -> Self {
+    pub fn new(world: World, registry: Registry, assets: Rc<Assets>, project: &Project) -> Self {
         let mut places = Vec::new();
         world.each::<(&Character,)>(|entity, _| places.push(entity));
+        let mut net = Server::new(&registry, project.players as usize);
+        net.set_rules(rules(project));
+        let mut physics = Physics::default();
+        physics.set_gravity(project.gravity);
         Self {
             world,
-            net: Server::new(&registry, most_players),
+            net,
+            project: project.clone(),
             scripts: ScriptRunner::new(Side::Server, registry.clone(), assets.clone()),
             places,
             registry,
             assets,
-            physics: Physics::default(),
+            physics,
             starts: None,
             players: BTreeMap::new(),
         }
@@ -226,7 +230,9 @@ impl GameServer {
             };
             let eyes = place.translation + Vec3::Y * character;
             let direction = place.rotation * Quat::from_rotation_x(player.pitch) * Vec3::NEG_Z;
-            let seen = self.physics.look(eyes, direction, REACH, player.entity);
+            let seen = self
+                .physics
+                .look(eyes, direction, self.project.reach, player.entity);
             let target = seen.and_then(|(entity, _)| self.usable(entity));
             let now = LooksAt(target.unwrap_or(Entity::NONE));
             let before = self.world.get::<LooksAt>(player.entity).map(|at| *at);
@@ -367,7 +373,7 @@ impl GameServer {
         {
             let mut fell = false;
             if let Some(mut place) = self.world.get_mut::<Transform>(player)
-                && place.translation.y < LOWEST_PLAYER
+                && place.translation.y < self.project.lowest_player
             {
                 place.translation = start;
                 fell = true;
@@ -380,7 +386,7 @@ impl GameServer {
             let mut lost = Vec::new();
             self.world
                 .each::<(&RigidBody, &Transform)>(|entity, (_, place)| {
-                    if place.translation.y < LOWEST_THING {
+                    if place.translation.y < self.project.lowest_object {
                         lost.push(entity);
                     }
                 });
@@ -388,6 +394,13 @@ impl GameServer {
                 self.world.despawn(entity);
             }
         }
+    }
+}
+
+pub fn rules(project: &Project) -> Rules {
+    Rules {
+        game: project.stamp(),
+        gravity: project.gravity,
     }
 }
 

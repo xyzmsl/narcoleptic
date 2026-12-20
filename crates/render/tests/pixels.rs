@@ -6,7 +6,7 @@ use std::{
 use glam::{Affine3A, Mat4, Quat, Vec2, Vec3, Vec4};
 use narcoleptic_assets::{Alpha, Assets, Image, Material, Mesh, MeshPart, Model, Texture, Vertex};
 use narcoleptic_ecs::World;
-use narcoleptic_render::{Area, Camera, Frame, Gpu, capture};
+use narcoleptic_render::{Area, Camera, Frame, Gpu, Offscreen, capture};
 use narcoleptic_scene::{Environment, GlobalTransform, MeshRenderer, PointLight, Sun};
 
 const SIZE: (u32, u32) = (300, 200);
@@ -480,4 +480,30 @@ fn the_grid_lies_on_the_ground_behind_what_stands_on_it() {
     assert!(at(&grid, &camera, on_line)[0] > at(&plain, &camera, on_line)[0] + 20);
     assert_eq!(at(&grid, &camera, between), at(&plain, &camera, between));
     assert_eq!(at(&grid, &camera, hidden), at(&plain, &camera, hidden));
+}
+
+#[test]
+fn changed_models_are_drawn_anew() {
+    let gpu = Gpu::headless().unwrap();
+    let mut offscreen = Offscreen::new(&gpu, SIZE);
+    let assets = Assets::new("");
+    let camera = looking(Vec3::Z * 3.0, Vec3::NEG_Z);
+    let mut colors = Vec::new();
+    for color in [Vec3::X, Vec3::Y, Vec3::Z] {
+        let mut scene = dark();
+        let wall = square(Vec3::ZERO, Vec3::Z, Vec3::Y, 2.0);
+        scene.add(wall, glowing(color));
+        assets.add_model("squares", scene.model);
+        for _ in 0..2 {
+            offscreen
+                .draw(&gpu, &assets, &scene.world, &Frame::new(camera))
+                .unwrap();
+        }
+        let image = offscreen.read(&gpu).unwrap();
+        colors.push(at(&image, &camera, Vec3::ZERO));
+    }
+    for (i, color) in colors.iter().enumerate() {
+        let brightest = (0..3).max_by_key(|&channel| color[channel]).unwrap();
+        assert!(brightest == i && color[i] > 150, "{colors:?}");
+    }
 }

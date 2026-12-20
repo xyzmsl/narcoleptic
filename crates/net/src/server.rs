@@ -9,7 +9,7 @@ use serde::Serialize;
 use crate::{
     Connection, Listener, Packet, PlayerInput, Status,
     protocol::{
-        Header, Inputs, MAX_DATAGRAM, PROTOCOL, Received, ToClient, ToServer, fingerprint,
+        Header, Inputs, MAX_DATAGRAM, PROTOCOL, Received, Rules, ToClient, ToServer, fingerprint,
         replicated,
     },
     replicator::{PeerView, Replicator},
@@ -40,6 +40,7 @@ pub enum NextInput {
 pub struct Server {
     replicator: Replicator,
     components: u32,
+    game: u32,
     listeners: Vec<Box<dyn Listener>>,
     greeting: Vec<Guest>,
     peers: BTreeMap<PeerId, Peer>,
@@ -68,6 +69,7 @@ impl Server {
         let components = replicated(registry);
         Self {
             components: fingerprint(&components),
+            game: Rules::default().game,
             replicator: Replicator::new(components),
             listeners: Vec::new(),
             greeting: Vec::new(),
@@ -76,6 +78,10 @@ impl Server {
             most_peers,
             tick: 0,
         }
+    }
+
+    pub fn set_rules(&mut self, rules: Rules) {
+        self.game = rules.game;
     }
 
     pub fn listen(&mut self, listener: impl Listener + 'static) {
@@ -153,8 +159,12 @@ impl Server {
                 Some(ToServer::Hello {
                     protocol,
                     components,
+                    ..
                 }) if protocol != PROTOCOL || components != self.components => {
-                    Some("this server runs a different version of the game")
+                    Some("this server runs a different version of the engine")
+                }
+                Some(ToServer::Hello { game, .. }) if game != self.game => {
+                    Some("this server runs a different game")
                 }
                 Some(_) if self.peers.len() >= self.most_peers => Some("the server is full"),
                 Some(_) => None,
@@ -299,11 +309,12 @@ impl Peer {
     }
 }
 
-pub(crate) fn greeting(registry: &Registry) -> Packet {
+pub(crate) fn greeting(registry: &Registry, game: u32) -> Packet {
     let mut bytes = Vec::new();
     let hello = ToServer::Hello {
         protocol: PROTOCOL,
         components: fingerprint(&replicated(registry)),
+        game,
     };
     put(&mut bytes, &hello);
     Packet::Reliable(bytes)

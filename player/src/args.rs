@@ -4,9 +4,10 @@ use anyhow::{Context, Result, bail, ensure};
 use narcoleptic_net::DEFAULT_PORT;
 
 pub const USAGE: &str = "\
-Usage: player [SCENE] [options]
+Usage: player [GAME] [options]
 
-SCENE is a .scene.ron file, or a .glb or .gltf model (default: assets/demo.scene.ron).
+GAME is a project folder, a .scene.ron file, or a .glb or .gltf model (default: the
+game next to this program, or the demo).
 
   --camera X,Y,Z,YAW,PITCH   where to start, with angles in degrees
   --fullscreen               start in full screen (F11 switches)
@@ -14,8 +15,8 @@ SCENE is a .scene.ron file, or a .glb or .gltf model (default: assets/demo.scene
 
 Playing together:
 
-  --connect ADDRESS[:PORT]   join a server. Uses the models next to SCENE
-  --host                     let others join, up to 8 players in all
+  --connect ADDRESS[:PORT]   join a server. Uses the files of GAME
+  --host                     let others join
   --port N                   which port --host uses (default: 27600)
   --lag MS                   pretend that the round trip takes MS longer
   --loss PERCENT             pretend that this many packets get lost
@@ -27,13 +28,11 @@ These work without a window. Only --screenshot and --benchmark need a GPU:
   --screenshot FILE          save one PNG afterwards
   --benchmark                measure how long frames take to draw, then exit
   --size WxH                 size for --screenshot and --benchmark (default: 1280x720)
-  --cook                     prepare all models in the scene's folder, then exit";
-
-const DEFAULT_SCENE: &str = "assets/demo.scene.ron";
+  --cook                     prepare all models in the game's folder, then exit";
 
 #[derive(Debug, PartialEq)]
 pub struct Args {
-    pub scene: PathBuf,
+    pub game: Option<PathBuf>,
     pub camera: Option<[f32; 5]>,
     pub frames: Option<u64>,
     pub fullscreen: bool,
@@ -52,9 +51,8 @@ pub struct Args {
 
 impl Args {
     pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Self> {
-        let mut scene = None;
         let mut parsed = Self {
-            scene: DEFAULT_SCENE.into(),
+            game: None,
             camera: None,
             frames: None,
             fullscreen: false,
@@ -105,13 +103,10 @@ impl Args {
                 }
                 _ if arg.starts_with('-') => bail!("unknown option {arg}\n\n{USAGE}"),
                 _ => {
-                    ensure!(scene.is_none(), "only one scene can be opened");
-                    scene = Some(arg.into());
+                    ensure!(parsed.game.is_none(), "only one game can be opened");
+                    parsed.game = Some(arg.into());
                 }
             }
-        }
-        if let Some(scene) = scene {
-            parsed.scene = scene;
         }
         ensure!(
             parsed.needs_window() || parsed.frames.is_none(),
@@ -151,10 +146,10 @@ mod tests {
 
     #[test]
     fn arguments_are_understood() {
-        assert_eq!(parse("").unwrap().scene, PathBuf::from(DEFAULT_SCENE));
+        assert_eq!(parse("").unwrap().game, None);
         assert!(parse("a.glb --frames 5").unwrap().needs_window());
         let args = parse("--camera 1,2,3,-4,5 a.glb --ticks 60").unwrap();
-        assert_eq!(args.scene, PathBuf::from("a.glb"));
+        assert_eq!(args.game, Some(PathBuf::from("a.glb")));
         assert_eq!(args.camera, Some([1.0, 2.0, 3.0, -4.0, 5.0]));
         assert!(!args.needs_window());
         for wrong in [

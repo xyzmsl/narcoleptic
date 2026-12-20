@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 
 RATE = 48_000
-OUT = Path(__file__).parent.parent / "assets" / "sounds"
+OUT = Path(__file__).parent.parent / "demo" / "sounds"
 noise = np.random.default_rng(7)
 
 def seconds(length):

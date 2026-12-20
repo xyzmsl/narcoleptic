@@ -1,4 +1,4 @@
-use std::ops::RangeInclusive;
+use std::{cell::Cell, ops::RangeInclusive};
 
 use glam::{EulerRot, Quat, Vec2, Vec3, Vec4};
 use narcoleptic_ecs::{Entity, Shape, Value};
@@ -10,7 +10,13 @@ use crate::{
     templates::{self, NOT_ADDABLE},
 };
 
+pub enum Ask {
+    Edit(String),
+    NewScript,
+}
+
 pub struct Inspector<'a> {
+    pub ask: Cell<Option<Ask>>,
     pub files: &'a Files,
     pub bounds: Option<(Vec3, Vec3)>,
     pub names: &'a [(EntityId, String)],
@@ -387,6 +393,11 @@ impl Inspector<'_> {
             let name = i.to_string();
             ui.horizontal(|ui| {
                 changed |= self.value(ui, item, shape, &place.inside(&name));
+                if let ("Scripts", Value::String(file)) = (place.component, &*item)
+                    && ui.small_button("Edit").clicked()
+                {
+                    self.ask.set(Some(Ask::Edit(file.clone())));
+                }
                 if ui.small_button("✖").clicked() {
                     removed = Some(i);
                 }
@@ -398,9 +409,11 @@ impl Inspector<'_> {
         }
         if place.component == "Scripts" {
             ui.menu_button("➕ Add script", |ui| {
-                if self.files.scripts.is_empty() {
-                    ui.weak("There are no .luau files yet");
+                if ui.button("New script…").clicked() {
+                    self.ask.set(Some(Ask::NewScript));
+                    ui.close();
                 }
+                ui.separator();
                 for file in &self.files.scripts {
                     let there = items
                         .iter()

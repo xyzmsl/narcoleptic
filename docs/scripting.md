@@ -1,6 +1,6 @@
 # Scripting
 
-Scripts are written in [Luau](https://luau.org) and live next to the scene, for example in `assets/scripts`. An entity runs the scripts in its `Scripts` component:
+Scripts are written in [Luau](https://luau.org) and live in the project's `scripts` folder. Create them in the [editor](editor.md), under **Files** or in the properties of an object. An entity runs the scripts in its `Scripts` component:
 
 ```ron
 "Scripts": ["scripts/lamp.luau", "scripts/lamp.client.luau"],
@@ -39,7 +39,7 @@ return lamp
 | `tick(dt)` | 60 times per second |
 | `touched(other)` | When something starts touching the entity. Server only |
 | `left(other)` | When it stops touching. Server only |
-| `used(player)` | When a player looks at the entity from up to 2.5 m away and presses E. Needs a `Usable` component with the text to show. Server only |
+| `used(player)` | When a player looks at the entity from close by and presses E. The project settings say how close. Needs a `Usable` component with the text to show. Server only |
 | `removed()` | When the entity or its script is gone |
 
 `self` belongs to one entity. `self.entity` is the entity, and you can store anything else in it.
@@ -135,6 +135,26 @@ return glow
 
 Every player needs the same script files, because they aren't sent by the server.
 
+## Completion in your code editor
+
+Projects contain descriptions of everything scripts can use, in `.narcoleptic/types.d.luau`. The editor updates that file by itself. In VS Code, install the extension **Luau Language Server**, which reads them through `.vscode/settings.json`.
+
+To get suggestions for `self.entity`, write functions like this, as new scripts do:
+
+```lua
+local lamp = {}
+
+function lamp.used(self: Script, player: Entity)
+    self.entity.PointLight = nil
+end
+
+return lamp
+```
+
+It does the same as `function lamp:used(player)`.
+
+Checking for mistakes is turned off in `.luaurc`, because the descriptions haven't been tested with it yet. To try it, change `nocheck` to `nonstrict`.
+
 ## While you work
 
 - Save a script while the game runs, and it is replaced within half a second. `self` keeps its values, and `start` isn't called again.
@@ -148,6 +168,8 @@ Every player needs the same script files, because they aren't sent by the server
 - Random numbers are the same every time the game starts, so that problems can be repeated.
 
 ## Examples
+
+These are in `demo/scripts`:
 
 - `door.luau`: a door that swings away from whoever opens it
 - `coin.luau` and `coin.client.luau`: a pickup, and its spinning model

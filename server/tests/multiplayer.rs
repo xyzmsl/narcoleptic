@@ -17,17 +17,18 @@ use narcoleptic_core::{FixedStep, TICK_RATE};
 use narcoleptic_ecs::{Entity, World};
 use narcoleptic_net::*;
 use narcoleptic_physics::Character;
+use narcoleptic_project::Project;
 use narcoleptic_scene::{Data, Datum, LooksAt, Name, Transform, Usable};
-use server::{GameEvent, GameServer, registry};
+use server::{GameEvent, GameServer, registry, rules};
 
 const DT: f32 = 1.0 / TICK_RATE as f32;
 const LANDING: f32 = 0.2;
-const SCENE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/demo.scene.ron");
+const SCENE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../demo/demo.scene.ron");
 
 fn demo() -> GameServer {
     let scene = Path::new(SCENE);
     let assets = Rc::new(Assets::new(scene.parent().unwrap()));
-    GameServer::open(scene, assets, 8).unwrap()
+    GameServer::open(scene, assets, &Project::default()).unwrap()
 }
 
 struct Person {
@@ -48,7 +49,7 @@ struct Person {
 impl Person {
     fn new(connection: impl Connection + 'static, speed: f32) -> Self {
         Self {
-            client: Client::new(connection, &registry()),
+            client: Client::with_rules(connection, &registry(), rules(&Project::default())),
             world: World::new(),
             assets: Assets::new(Path::new(SCENE).parent().unwrap()),
             clock: FixedStep::new(TICK_RATE, 8),

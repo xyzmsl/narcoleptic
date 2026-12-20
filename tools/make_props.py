@@ -3,7 +3,7 @@ import pathlib
 
 import bpy
 
-ASSETS = pathlib.Path(__file__).resolve().parent.parent / "assets"
+ASSETS = pathlib.Path(__file__).resolve().parent.parent / "demo"
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 

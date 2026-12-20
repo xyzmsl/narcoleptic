@@ -7,7 +7,7 @@ use std::{
 use glam::Vec3;
 use narcoleptic_assets::{Alpha, Assets, Light, Model};
 
-const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/demo.glb");
+const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../demo/demo.glb");
 
 struct TempFolder(PathBuf);
 
@@ -119,4 +119,45 @@ fn files_outside_the_asset_folder_are_refused() {
     for file in ["../demo.glb", "", absolute.to_str().unwrap(), "missing.glb"] {
         assert!(load(&folder.0.join("inside"), file).is_none(), "{file}");
     }
+}
+
+#[test]
+fn changed_models_are_reloaded_once_they_are_complete() {
+    let folder = TempFolder::new("refresh");
+    let file = folder.0.join("a.glb");
+    fs::copy(DEMO, &file).unwrap();
+    let assets = Assets::new(&folder.0);
+    let first = assets.model("a.glb").unwrap();
+    let generation = assets.generation();
+    assert!(assets.refresh().is_empty() && assets.refresh().is_empty());
+
+    let props = fs::read(Path::new(DEMO).with_file_name("props.glb")).unwrap();
+    fs::write(&file, &props[..props.len() / 2]).unwrap();
+    assert!(assets.refresh().is_empty(), "it may still be changing");
+    assert!(assets.refresh().is_empty(), "half a file is no model");
+    assert!(std::sync::Arc::ptr_eq(
+        &first,
+        &assets.model("a.glb").unwrap()
+    ));
+    assert_eq!(assets.generation(), generation);
+
+    fs::write(&file, &props).unwrap();
+    assert!(assets.refresh().is_empty());
+    assert_eq!(assets.refresh(), ["a.glb"]);
+    assert_ne!(assets.generation(), generation);
+    let model = assets.model("a.glb").unwrap();
+    assert!(model.meshes.iter().any(|mesh| mesh.name == "Coin"));
+    assert!(assets.refresh().is_empty() && assets.refresh().is_empty());
+
+    assert!(assets.model("later.glb").is_none());
+    fs::write(folder.0.join("later.glb"), &props).unwrap();
+    assets.refresh();
+    assert_eq!(assets.refresh(), ["later.glb"]);
+    assert!(assets.model("later.glb").is_some());
+
+    let cooked = Assets::new(&folder.0);
+    assert!(cooked.model("a.glb").is_some());
+    fs::write(&file, fs::read(DEMO).unwrap()).unwrap();
+    cooked.refresh();
+    assert_eq!(cooked.refresh(), ["a.glb"], "cooked models notice it too");
 }

@@ -6,6 +6,7 @@ use narcoleptic_audio::{Audio, Bus};
 use narcoleptic_ecs::{Entity, World};
 use narcoleptic_net::{Client, PlayerInput, Status};
 use narcoleptic_physics::{Character, CharacterMotion};
+use narcoleptic_project::Project;
 use narcoleptic_render::Frame;
 use narcoleptic_runtime::{Controls, FlyCamera, Game, Input, STEEPEST_PITCH, egui};
 use narcoleptic_scene::{GlobalTransform, Hidden, LooksAt, Transform, Usable, update_transforms};
@@ -14,11 +15,14 @@ use server::{GameEvent, GameServer};
 
 use crate::{hud, view::starting_camera};
 
+const TICKS_BETWEEN_LOOKS: u32 = 60;
 const EARLY_JUMP: f32 = 0.12;
 const STRIDE: f32 = 1.9;
 
 pub struct Sandbox {
     assets: Rc<Assets>,
+    project: Project,
+    ticks: u32,
     server: Option<GameServer>,
     client: Client,
     scripts: ScriptRunner,
@@ -66,6 +70,7 @@ struct Walker {
 impl Sandbox {
     pub fn new(
         assets: Rc<Assets>,
+        project: &Project,
         client: Client,
         scripts: ScriptRunner,
         server: Option<GameServer>,
@@ -80,6 +85,8 @@ impl Sandbox {
         }
         Self {
             assets,
+            project: project.clone(),
+            ticks: 0,
             server,
             client,
             scripts,
@@ -125,6 +132,12 @@ impl Sandbox {
     }
 
     fn advance(&mut self, world: &mut World, dt: f32, simulate: bool) {
+        self.ticks += 1;
+        if self.ticks.is_multiple_of(TICKS_BETWEEN_LOOKS) {
+            for file in self.assets.refresh() {
+                log::info!("reloaded {file}");
+            }
+        }
         let now = self.clock.elapsed();
         let input = self.input(dt);
         self.client.send(now, input);
@@ -148,7 +161,8 @@ impl Sandbox {
         while let Some(event) = self.client.next_event() {
             match event {
                 GameEvent::Impact { position, speed } => {
-                    self.play("sounds/impact.wav", position, (speed / 8.0).min(1.0));
+                    let file = self.project.sounds.impact.clone();
+                    self.play(file, position, (speed / 8.0).min(1.0));
                 }
                 GameEvent::Sound {
                     file,
@@ -248,9 +262,10 @@ impl Sandbox {
     }
 
     fn play(&mut self, file: impl Into<Cow<'static, str>>, position: Vec3, volume: f32) {
-        if self.audio.is_some() {
+        let file = file.into();
+        if self.audio.is_some() && !file.is_empty() {
             self.sounds.push(Sound {
-                file: file.into(),
+                file,
                 position,
                 volume,
             });
@@ -268,6 +283,7 @@ impl Sandbox {
         );
         self.walkers
             .retain(|entity, _| found.iter().any(|(found, ..)| found == entity));
+        let sounds = self.project.sounds.clone();
         for (entity, place, motion, runs) in found {
             let now = Walker {
                 place,
@@ -289,13 +305,13 @@ impl Sandbox {
                 walked = old.walked + (place - old.place).with_y(0.0).length();
                 if walked > STRIDE {
                     walked = 0.0;
-                    sound = Some(("sounds/step.wav", if runs { 0.5 } else { 0.3 }));
+                    sound = Some((&sounds.step, if runs { 0.5 } else { 0.3 }));
                 }
             } else if old.motion.grounded && motion.velocity.y > 0.5 {
-                sound = Some(("sounds/jump.wav", 0.4));
+                sound = Some((&sounds.jump, 0.4));
             } else if motion.grounded {
                 let speed = -old.motion.velocity.y;
-                sound = Some(("sounds/land.wav", (speed / 10.0).clamp(0.1, 1.0)));
+                sound = Some((&sounds.land, (speed / 10.0).clamp(0.1, 1.0)));
             }
             if let Some(player) = player {
                 player.step = [player.step[1], player.step[1] * 0.8 - climbed];
@@ -307,7 +323,7 @@ impl Sandbox {
                 walker.walked = walked;
             }
             if let Some((file, volume)) = sound {
-                self.play(file, place, volume);
+                self.play(file.clone(), place, volume);
             }
         }
     }
@@ -357,12 +373,17 @@ impl Sandbox {
 }
 
 impl Game for Sandbox {
+    fn assets(&self) -> Rc<Assets> {
+        self.assets.clone()
+    }
+
     fn tick(&mut self, world: &mut World, dt: f32) {
         self.advance(world, dt, true);
     }
 
     fn update(&mut self, world: &World, dt: f32, input: &Input) {
-        if self.controls.pressed(input, "fly") && self.player.is_some() {
+        if self.project.free_camera && self.player.is_some() && self.controls.pressed(input, "fly")
+        {
             if !self.flying {
                 self.fly_camera = self.view(world, 1.0);
             }
@@ -468,7 +489,10 @@ impl Game for Sandbox {
         }
         ui.separator();
         if self.player.is_some() {
-            ui.label("Click: look around (Esc to stop)\nWASD: walk, Shift: run, Space: jump, E: use\nF: fly or walk, F11: full screen");
+            ui.label("Click: look around (Esc to stop)\nWASD: walk, Shift: run, Space: jump, E: use\nF11: full screen");
+            if self.project.free_camera {
+                ui.label("F: fly or walk");
+            }
         } else {
             ui.label("Hold right mouse: look\nWASD, Q, E: move\nShift: faster, scroll: speed\nF11: full screen");
         }

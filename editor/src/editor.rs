@@ -3,6 +3,7 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     rc::Rc,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
@@ -10,6 +11,7 @@ use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
 use glam::Vec3;
 use narcoleptic_assets::{Assets, SHAPES};
 use narcoleptic_ecs::{Registry, Value, World};
+use narcoleptic_project::{Opened, PROJECT_FILE, Project, write_whole};
 use narcoleptic_runtime::{
     Area, Controls, FlyCamera, Frame, Game, Input,
     egui::{self, Color32, Key, KeyboardShortcut, Modifiers, Rect, Ui},
@@ -20,17 +22,21 @@ use server::{GameServer, registry};
 
 use crate::{
     document::{Document, Id},
-    files::{Files, Item, scene_file},
+    files::{FileAction, Files, Item, scene_file, script_file},
+    forms::{Answer, ERROR, ExportAnswer, ExportForm, SettingsForm},
     gizmo::Mode,
-    inspector::Inspector,
+    inspector::{Ask, Inspector},
+    launch,
     pick::{Meshes, corners},
+    projects::{NEW_SCRIPT, refresh_types},
     stage::Stage,
     templates::{self, OTHERS, SHAPE_NAMES, Template},
     tree::{Tree, TreeAction},
     viewport::{Scene, ViewAction, Viewport},
 };
 
-const ERROR: Color32 = Color32::from_rgb(255, 110, 100);
+const CONTROLS_FILE: &str = "controls.ron";
+const MESSAGE_TIME: Duration = Duration::from_secs(8);
 const PLAYING: Color32 = Color32::from_rgb(90, 200, 120);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -45,21 +51,34 @@ enum Tab {
 enum Next {
     New,
     Open(String),
+    Projects,
     Close,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 enum Dialog {
     Open,
-    SaveAs { name: String, then: Option<Next> },
+    SaveAs {
+        name: String,
+        then: Option<Next>,
+    },
     Unsaved(Next),
-    Overwrite { file: String, then: Option<Next> },
+    Overwrite {
+        file: String,
+        then: Option<Next>,
+    },
+    NewScript {
+        name: String,
+        client: bool,
+        onto: Option<Id>,
+    },
     Keys,
 }
 
 struct Message {
     text: String,
     problem: bool,
+    since: Instant,
 }
 
 struct Playing {
@@ -71,6 +90,11 @@ struct Playing {
 pub struct Editor {
     assets: Rc<Assets>,
     folder: PathBuf,
+    project: Project,
+    pub code_editor: String,
+    settings: Option<SettingsForm>,
+    export: Option<ExportForm>,
+    generation: u64,
     registry: Registry,
     file: Option<String>,
     on_disk: Option<String>,
@@ -90,28 +114,39 @@ pub struct Editor {
     dialog: Option<Dialog>,
     message: Option<Message>,
     closing: bool,
+    to_projects: bool,
     pixels_per_point: f32,
 }
 
 impl Editor {
-    pub fn open(scene: &Path) -> Result<Self> {
+    pub fn open(path: &Path) -> Result<Self> {
+        let Opened {
+            folder,
+            project,
+            scene,
+        } = Opened::open(path)?;
         let name = scene.file_name().unwrap_or_default().to_string_lossy();
         if !name.ends_with(".scene.ron") {
             bail!(
-                "{} is not a .scene.ron file. Open or create a scene next to your models, \
-                 and drag them in from there",
+                "{} is not a .scene.ron file. Open or create a project, put your models \
+                 in its folder, and drag them in from there",
                 scene.display()
             );
         }
-        let folder = scene.parent().unwrap_or(Path::new("")).to_owned();
         let assets = Rc::new(Assets::new(&folder));
+        refresh_types(&folder);
         let registry = registry();
         let mut editor = Self {
             files: Files::new(assets.clone()),
             document: Document::new(registry.clone(), templates::new_scene()),
             controls: Controls::parse(DEFAULT_CONTROLS)?,
+            generation: assets.generation(),
             assets,
             folder,
+            project,
+            code_editor: String::new(),
+            settings: None,
+            export: None,
             registry,
             file: None,
             on_disk: None,
@@ -128,6 +163,7 @@ impl Editor {
             dialog: None,
             message: None,
             closing: false,
+            to_projects: false,
             pixels_per_point: 1.0,
         };
         if scene.exists() {
@@ -139,8 +175,16 @@ impl Editor {
         Ok(editor)
     }
 
-    pub fn assets(&self) -> Rc<Assets> {
-        self.assets.clone()
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+
+    pub fn wants_start_screen(&self) -> bool {
+        self.to_projects
     }
 
     pub fn document(&self) -> &Document {
@@ -171,6 +215,7 @@ impl Editor {
         self.message = Some(Message {
             text: text.into(),
             problem: false,
+            since: Instant::now(),
         });
     }
 
@@ -180,6 +225,7 @@ impl Editor {
         self.message = Some(Message {
             text,
             problem: true,
+            since: Instant::now(),
         });
     }
 
@@ -268,6 +314,7 @@ impl Editor {
                     self.complain(format!("{error:#}"));
                 }
             }
+            Next::Projects => self.to_projects = true,
             Next::Close => self.closing = true,
         }
     }
@@ -331,10 +378,20 @@ impl Editor {
                 let [x, y, z] = camera.position.to_array();
                 [x, y, z, camera.yaw.to_degrees(), camera.pitch.to_degrees()]
             });
-            let server = GameServer::new(game_world, self.registry.clone(), self.assets.clone(), 1);
+            let project = Project {
+                players: 1,
+                ..self.project.clone()
+            };
+            let server = GameServer::new(
+                game_world,
+                self.registry.clone(),
+                self.assets.clone(),
+                &project,
+            );
             let mut game = play_alone(
                 server,
                 self.assets.clone(),
+                &project,
                 self.registry.clone(),
                 load_controls(&self.assets)?,
                 camera,
@@ -477,20 +534,24 @@ impl Editor {
                 let Some(id) = onto else {
                     return self.add(templates::script(&file, at + Vec3::Y));
                 };
-                let mut scripts = match self.document.component(id, "Scripts") {
-                    Some(Value::List(scripts)) => scripts.clone(),
-                    _ => Vec::new(),
-                };
-                let script = Value::String(file);
-                if !scripts.contains(&script) {
-                    scripts.push(script);
-                    self.document.change("Add script", None, |edit| {
-                        edit.set(id, "Scripts", Value::List(scripts));
-                    });
-                }
+                self.add_script(id, file);
                 self.select(vec![id]);
             }
             Item::Scene(file) => self.leave(Next::Open(file)),
+        }
+    }
+
+    fn add_script(&mut self, id: Id, file: String) {
+        let mut scripts = match self.document.component(id, "Scripts") {
+            Some(Value::List(scripts)) => scripts.clone(),
+            _ => Vec::new(),
+        };
+        let script = Value::String(file);
+        if !scripts.contains(&script) {
+            scripts.push(script);
+            self.document.change("Add script", None, |edit| {
+                edit.set(id, "Scripts", Value::List(scripts));
+            });
         }
     }
 
@@ -521,6 +582,7 @@ impl Editor {
         let stopped = self.playing.is_none();
         egui::MenuBar::new().ui(ui, |ui| {
             ui.add_enabled_ui(stopped, |ui| {
+                ui.menu_button("Project", |ui| self.project_menu(ui));
                 ui.menu_button("Scene", |ui| self.scene_menu(ui));
                 ui.menu_button("Edit", |ui| self.edit_menu(ui));
                 ui.menu_button("Add", |ui| self.add_menu(ui, world));
@@ -579,6 +641,134 @@ impl Editor {
         }
     }
 
+    fn project_menu(&mut self, ui: &mut Ui) {
+        let entry = |ui: &mut Ui, name: &str| {
+            let clicked = ui.button(name).clicked();
+            if clicked {
+                ui.close();
+            }
+            clicked
+        };
+        if entry(ui, "Settings…") {
+            match load_controls(&self.assets) {
+                Ok(controls) => {
+                    self.files.read();
+                    self.settings = Some(SettingsForm::new(self.project.clone(), controls));
+                }
+                Err(error) => self.complain(format!("{error:#}")),
+            }
+        }
+        if entry(ui, "Export…") {
+            match &mut self.export {
+                Some(form) => form.open = true,
+                None => {
+                    let home = std::env::home_dir().unwrap_or_default();
+                    self.export = Some(ExportForm::new(&home.join("Narcoleptic/Exported")));
+                }
+            }
+        }
+        if entry(ui, "Show the folder") {
+            let shown = launch::show(&self.folder);
+            self.try_or_complain(shown);
+        }
+        ui.separator();
+        if entry(ui, "Close the project") {
+            self.leave(Next::Projects);
+        }
+    }
+
+    fn try_or_complain(&mut self, result: Result<()>) {
+        if let Err(error) = result {
+            self.complain(format!("{error:#}"));
+        }
+    }
+
+    fn edit_script(&mut self, file: &str) {
+        let opened = self
+            .assets
+            .path(file)
+            .and_then(|path| launch::edit(&self.code_editor, &self.folder, &path));
+        match opened {
+            Ok(()) => self.say(format!("Opened {file} in your code editor")),
+            Err(error) => self.complain(format!("{error:#}")),
+        }
+    }
+
+    fn create_script(&mut self, file: &str, onto: Option<Id>) -> Result<()> {
+        let path = self.assets.path(file)?;
+        if path.exists() {
+            bail!("{file} already exists");
+        }
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        write_whole(&path, NEW_SCRIPT)?;
+        self.files.read();
+        if let Some(id) = onto.filter(|&id| self.document.contains(id)) {
+            self.add_script(id, file.to_owned());
+        }
+        Ok(())
+    }
+
+    fn project_forms(&mut self, context: &egui::Context) {
+        if let Some(form) = &mut self.settings {
+            match form.show(context, &self.files) {
+                Some(Answer::Save) => {
+                    let saved = form.project.save(&self.folder).and_then(|()| {
+                        let path = self.folder.join(CONTROLS_FILE);
+                        write_whole(&path, &form.controls.write()?)
+                    });
+                    match saved {
+                        Ok(()) => {
+                            self.project = form.project.clone();
+                            self.settings = None;
+                            refresh_types(&self.folder);
+                            self.say("Saved the project settings");
+                        }
+                        Err(error) => form.problem = Some(format!("{error:#}")),
+                    }
+                }
+                Some(Answer::Cancel) => self.settings = None,
+                None => {}
+            }
+        }
+        let modified = self.document.is_modified();
+        let Some(form) = &mut self.export else { return };
+        let finished = form.poll();
+        let answer = if form.open {
+            form.show(context, &self.folder, modified)
+        } else {
+            None
+        };
+        let open = form.open;
+        match finished {
+            Some(Ok(())) if !open => self.say("The game is exported"),
+            Some(Err(_)) if !open => self.complain("The export failed. Project, Export shows why"),
+            _ => {}
+        }
+        match answer {
+            Some(ExportAnswer::Show(folder)) => {
+                let shown = launch::show(&folder);
+                self.try_or_complain(shown);
+            }
+            Some(ExportAnswer::Start(order)) => {
+                if modified {
+                    self.save_or_ask(None);
+                }
+                if !self.folder.join(PROJECT_FILE).exists() {
+                    let saved = self.project.save(&self.folder);
+                    self.try_or_complain(saved);
+                }
+                if let (false, Some(form)) = (self.document.is_modified(), &mut self.export) {
+                    form.start(order);
+                } else if let Some(form) = &mut self.export {
+                    form.open = false;
+                }
+            }
+            None => {}
+        }
+    }
+
     fn scene_menu(&mut self, ui: &mut Ui) {
         let entry = |ui: &mut Ui, name: &str, keys: &str| {
             let clicked = ui
@@ -607,6 +797,14 @@ impl Editor {
         if entry(ui, "Quit", "") {
             self.leave(Next::Close);
         }
+    }
+
+    fn ask_for_script(&mut self, onto: Option<Id>) {
+        self.dialog = Some(Dialog::NewScript {
+            name: String::new(),
+            client: false,
+            onto,
+        });
     }
 
     fn save_as(&mut self) {
@@ -674,6 +872,8 @@ impl Editor {
     }
 
     fn status(&mut self, ui: &mut Ui) {
+        self.message
+            .take_if(|message| !message.problem && message.since.elapsed() > MESSAGE_TIME);
         let problem = self
             .playing
             .as_ref()
@@ -697,6 +897,10 @@ impl Editor {
                 ui.weak("Right mouse: look and fly (WASD, Q, E). Wheel: zoom. Middle mouse: pan");
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(line) = self.export.as_ref().and_then(ExportForm::progress) {
+                    ui.spinner();
+                    ui.label(line);
+                }
                 let count = self.document.scene().len();
                 let selected = self.selected.len();
                 if selected > 1 {
@@ -715,7 +919,10 @@ impl Editor {
         };
         const CTRL: Modifiers = Modifiers::COMMAND;
         const CTRL_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
-        if self.dialog.is_some() {
+        if self.dialog.is_some()
+            || self.settings.is_some()
+            || self.export.as_ref().is_some_and(|form| form.open)
+        {
             return;
         }
         if pressed(Modifiers::NONE, Key::F5) {
@@ -881,6 +1088,57 @@ impl Editor {
                         }
                     });
                 }
+                Dialog::NewScript {
+                    mut name,
+                    mut client,
+                    onto,
+                } => {
+                    ui.heading("New script");
+                    ui.add_space(6.0);
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut name)
+                            .hint_text("Name")
+                            .desired_width(f32::INFINITY),
+                    );
+                    if ui.memory(|memory| memory.focused().is_none()) {
+                        edit.request_focus();
+                    }
+                    ui.radio_value(&mut client, false, "Server: what happens in the game");
+                    ui.radio_value(&mut client, true, "Client: what one player sees");
+                    let file = script_file(&name, client);
+                    let there = file
+                        .as_ref()
+                        .filter(|file| self.files.scripts.contains(file));
+                    let ready = file.is_some() && there.is_none();
+                    match &file {
+                        Some(file) if !ready => {
+                            ui.colored_label(ERROR, format!("{file} already exists"))
+                        }
+                        Some(file) => ui.weak(file),
+                        None if name.trim().is_empty() => ui.weak("Enter a name"),
+                        None => ui.colored_label(ERROR, "That name can't be used"),
+                    };
+                    ui.add_space(6.0);
+                    let entered = ui.input(|input| input.key_pressed(Key::Enter));
+                    ui.horizontal(|ui| {
+                        let create = ui.add_enabled(ready, egui::Button::new("Create and edit"));
+                        let quietly = ui.add_enabled(ready, egui::Button::new("Create"));
+                        let edits = create.clicked();
+                        let wanted = edits || quietly.clicked() || entered;
+                        if let (Some(file), true, true) = (&file, ready, wanted) {
+                            open = None;
+                            match self.create_script(file, onto) {
+                                Ok(()) if edits => self.edit_script(file),
+                                Ok(()) => self.say(format!("Created {file}")),
+                                Err(error) => self.complain(format!("{error:#}")),
+                            }
+                        } else if ui.button("Cancel").clicked() {
+                            open = None;
+                        } else {
+                            open = Some(Dialog::NewScript { name, client, onto });
+                        }
+                    });
+                }
                 Dialog::Keys => {
                     keys_table(ui);
                     ui.add_space(6.0);
@@ -980,11 +1238,14 @@ impl TabViewer for Panels<'_> {
             Tab::Files => {
                 egui::ScrollArea::vertical()
                     .auto_shrink(false)
-                    .show(ui, |ui| {
-                        if let Some(item) = editor.files.show(ui) {
+                    .show(ui, |ui| match editor.files.show(ui) {
+                        Some(FileAction::Open(item)) => {
                             let at = editor.ahead(self.world);
                             editor.add_item(item, at, None);
                         }
+                        Some(FileAction::Edit(file)) => editor.edit_script(&file),
+                        Some(FileAction::NewScript) => editor.ask_for_script(None),
+                        None => {}
                     });
             }
         }
@@ -1075,21 +1336,34 @@ impl Editor {
             .entity(id)
             .and_then(|entity| self.meshes.bounds_of(&self.assets, world, entity));
         let inspector = Inspector {
+            ask: Default::default(),
             files: &self.files,
             bounds,
             names: &self.names.1,
         };
         ui.push_id(id, |ui| inspector.show(ui, &mut self.document, id));
+        match inspector.ask.take() {
+            Some(Ask::Edit(file)) => self.edit_script(&file),
+            Some(Ask::NewScript) => self.ask_for_script(Some(id)),
+            None => {}
+        }
     }
 }
 
 impl Game for Editor {
+    fn assets(&self) -> Rc<Assets> {
+        self.assets.clone()
+    }
+
     fn tick(&mut self, world: &mut World, dt: f32) {
         self.guard(|game| game.tick(world, dt));
     }
 
     fn update(&mut self, world: &World, dt: f32, input: &Input) {
         self.looking = false;
+        if let Some(form) = &mut self.settings {
+            return form.take_input(input);
+        }
         if self.playing.is_some() {
             self.guard(|game| game.update(world, dt, input));
             return;
@@ -1141,7 +1415,15 @@ impl Game for Editor {
     fn screen_ui(&mut self, world: &mut World, ui: &mut Ui) {
         let context = ui.ctx().clone();
         self.pixels_per_point = context.pixels_per_point();
-        self.files.refresh();
+        if self.files.refresh() && self.playing.is_none() {
+            for file in self.assets.refresh() {
+                self.say(format!("Reloaded {file}"));
+            }
+        }
+        if self.generation != self.assets.generation() {
+            self.generation = self.assets.generation();
+            self.meshes = Meshes::default();
+        }
         self.settle(world);
         self.document.remember_selection(&self.selected);
         self.shortcuts(&context, world);
@@ -1165,6 +1447,7 @@ impl Game for Editor {
             self.dock = Some(dock);
         }
         self.dialogs(&context);
+        self.project_forms(&context);
         let busy = context.input(|input| input.pointer.any_down());
         if !busy && !context.egui_wants_keyboard_input() {
             self.document.seal();
@@ -1183,7 +1466,7 @@ impl Game for Editor {
     fn title(&self) -> Option<String> {
         let file = self.file.as_deref().unwrap_or("New scene");
         let mark = if self.document.is_modified() { "*" } else { "" };
-        Some(format!("{file}{mark} - Narcoleptic editor"))
+        Some(format!("{file}{mark} - {}", self.project.name))
     }
 
     fn may_close(&mut self) -> bool {

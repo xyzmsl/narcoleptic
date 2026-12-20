@@ -1,9 +1,11 @@
+#![cfg_attr(all(windows, feature = "export"), windows_subsystem = "windows")]
+
 mod args;
 mod benchmark;
 
 use std::{
     fs::File,
-    io::BufWriter,
+    io::{BufWriter, IsTerminal},
     net::Ipv4Addr,
     path::Path,
     rc::Rc,
@@ -18,30 +20,65 @@ use narcoleptic_net::{
     Client, Conditions, Connection, Identity, KnownServers, QuicConnection, QuicListener,
     Simulated, local_pair,
 };
+use narcoleptic_project::{Opened, Project, exported_game};
 use narcoleptic_render::{Gpu, capture};
 use narcoleptic_runtime::{Game, WindowOptions, run};
 use narcoleptic_script::{ScriptRunner, Side};
 use player::{Sandbox, load_controls};
-use server::{GameServer, data_folder, registry};
-
-const MOST_PLAYERS: usize = 8;
+use server::{GameServer, data_folder, registry, rules};
 
 fn main() -> Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(
+    start_log();
+    let result = start();
+    if let Err(error) = &result {
+        log::error!("{error:#}");
+        #[cfg(windows)]
+        if exported_game().is_some() {
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("The game could not run")
+                .set_description(format!("{error:#}"))
+                .show();
+        }
+    }
+    result
+}
+
+fn start_log() {
+    let filter = env_logger::Env::default().default_filter_or(
         "warn,player=info,server=info,narcoleptic_assets=info,narcoleptic_net=info,narcoleptic_script=info,\
          narcoleptic_render=info,narcoleptic_runtime=info",
-    ))
-    .init();
+    );
+    let mut log = env_logger::Builder::from_env(filter);
+    if exported_game().is_some() && !std::io::stderr().is_terminal() {
+        let folder = data_folder().join("logs");
+        let program = std::env::current_exe().unwrap_or_default();
+        let name = program.file_stem().unwrap_or_default().to_string_lossy();
+        let file = std::fs::create_dir_all(&folder)
+            .and_then(|()| File::create(folder.join(format!("{name}.txt"))));
+        if let Ok(file) = file {
+            log.target(env_logger::Target::Pipe(Box::new(file)));
+            std::panic::set_hook(Box::new(|panic| log::error!("{panic}")));
+        }
+    }
+    log.init();
+}
+
+fn start() -> Result<()> {
     if std::env::args().any(|arg| arg == "--help" || arg == "-h") {
         println!("{}", args::USAGE);
         return Ok(());
     }
     let args = Args::parse(std::env::args().skip(1))?;
-    let folder = args.scene.parent().unwrap_or(Path::new(""));
-    let assets = Rc::new(Assets::new(folder));
+    let opened = Opened::open_or_default(args.game.as_deref())?;
+    let project = &opened.project;
+    let assets = Rc::new(Assets::new(&opened.folder));
     if args.cook {
         let count = assets.cook_all()?;
-        log::info!("all {count} models in {} are cooked", folder.display());
+        log::info!(
+            "all {count} models in {} are cooked",
+            opened.folder.display()
+        );
         return Ok(());
     }
     let controls = load_controls(&assets)?;
@@ -50,10 +87,10 @@ fn main() -> Result<()> {
         Some(address) => {
             let known = KnownServers::new(data_folder().join("known_servers"));
             let connection = QuicConnection::connect(address, known);
-            (make_client(connection, &args, &registry), None)
+            (make_client(connection, &args, &registry, project), None)
         }
         None => {
-            let mut server = open(&args, assets.clone())?;
+            let mut server = open(&args, &opened, assets.clone())?;
             simulate(&mut server, args.ticks);
             if let Some(path) = &args.save {
                 server.save(path)?;
@@ -64,13 +101,14 @@ fn main() -> Result<()> {
             }
             let (here, there) = local_pair();
             server.add(here, Duration::ZERO);
-            (make_client(there, &args, &registry), Some(server))
+            (make_client(there, &args, &registry, project), Some(server))
         }
     };
     let mut world = World::new();
     let scripts = ScriptRunner::new(Side::Client, registry, assets.clone());
     let mut game = Sandbox::new(
         assets.clone(),
+        project,
         client,
         scripts,
         server,
@@ -81,14 +119,14 @@ fn main() -> Result<()> {
 
     if args.needs_window() {
         let options = WindowOptions {
-            title: "Narcoleptic".into(),
+            title: project.name.clone(),
             size: args.size,
             fullscreen: args.fullscreen,
             max_frames: args.frames,
-            overlay: true,
+            overlay: exported_game().is_none(),
         };
         game.enable_sound();
-        return run(game, world, assets, options);
+        return run(game, world, options);
     }
     if let Some(path) = &args.screenshot {
         let frame = game.frame(&world, 1.0);
@@ -101,12 +139,12 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn open(args: &Args, assets: Rc<Assets>) -> Result<GameServer> {
+fn open(args: &Args, opened: &Opened, assets: Rc<Assets>) -> Result<GameServer> {
     let started = Instant::now();
-    let mut server = GameServer::open(&args.scene, assets, MOST_PLAYERS)?;
+    let mut server = GameServer::open(&opened.scene, assets, &opened.project)?;
     log::info!(
         "loaded {} with {} entities in {:.0} ms",
-        args.scene.display(),
+        opened.scene.display(),
         server.world.len(),
         started.elapsed().as_secs_f32() * 1000.0,
     );
@@ -138,7 +176,12 @@ fn simulate(server: &mut GameServer, ticks: u32) {
     }
 }
 
-fn make_client(connection: impl Connection + 'static, args: &Args, registry: &Registry) -> Client {
+fn make_client(
+    connection: impl Connection + 'static,
+    args: &Args,
+    registry: &Registry,
+    project: &Project,
+) -> Client {
     let conditions = Conditions {
         one_way_delay: Duration::from_secs_f32(args.lag / 2000.0),
         loss: args.loss / 100.0,
@@ -146,9 +189,13 @@ fn make_client(connection: impl Connection + 'static, args: &Args, registry: &Re
         ..Default::default()
     };
     if conditions.is_perfect() {
-        Client::new(connection, registry)
+        Client::with_rules(connection, registry, rules(project))
     } else {
-        Client::new(Simulated::new(connection, conditions), registry)
+        Client::with_rules(
+            Simulated::new(connection, conditions),
+            registry,
+            rules(project),
+        )
     }
 }
 

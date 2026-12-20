@@ -1,12 +1,10 @@
 use std::{
-    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use anyhow::Result;
 use glam::Vec2;
-use narcoleptic_assets::Assets;
 use narcoleptic_core::{FixedStep, TICK_RATE};
 use narcoleptic_ecs::World;
 use narcoleptic_render::{GpuTimes, Presented, WindowRenderer};
@@ -37,18 +35,12 @@ pub struct WindowOptions {
     pub overlay: bool,
 }
 
-pub fn run(
-    game: impl Game + 'static,
-    mut world: World,
-    assets: Rc<Assets>,
-    options: WindowOptions,
-) -> Result<()> {
+pub fn run(game: impl Game + 'static, mut world: World, options: WindowOptions) -> Result<()> {
     update_transforms(&mut world);
     let event_loop = EventLoop::new()?;
     let mut app = App {
         game,
         world,
-        assets,
         options,
         clock: FixedStep::new(TICK_RATE, MAX_CATCH_UP),
         last_update: Instant::now(),
@@ -142,7 +134,6 @@ struct Totals {
 struct App<G> {
     game: G,
     world: World,
-    assets: Rc<Assets>,
     options: WindowOptions,
     clock: FixedStep,
     last_update: Instant,
@@ -230,7 +221,7 @@ impl<G: Game> App<G> {
         let mut busy = Duration::ZERO;
         let presented = view
             .renderer
-            .draw(&self.assets, &self.world, &frame, ui, || {
+            .draw(&self.game.assets(), &self.world, &frame, ui, || {
                 window.pre_present_notify();
                 busy = started.elapsed();
             })?;

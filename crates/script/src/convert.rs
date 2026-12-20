@@ -30,7 +30,7 @@ fn inside<T>(name: &str, result: Result<T>) -> Result<T> {
     })
 }
 
-fn is_plain(variants: &[Variant]) -> bool {
+pub fn is_plain(variants: &[Variant]) -> bool {
     variants.iter().all(|variant| {
         matches!(
             variant.payload,

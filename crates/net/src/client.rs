@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use crate::{
     Connection, Packet, PlayerInput, Status,
     prediction::{Body, Prediction},
-    protocol::{Header, MAX_INPUTS_PER_PACKET, Received, ToClient, replicated},
+    protocol::{Header, MAX_INPUTS_PER_PACKET, Received, Rules, ToClient, replicated},
     server::{greeting, inputs_packet},
     shown::Shown,
     snapshot::{Change, Links, Reader, Update, read_update},
@@ -57,6 +57,14 @@ pub struct Client {
 
 impl Client {
     pub fn new(connection: impl Connection + 'static, registry: &Registry) -> Self {
+        Self::with_rules(connection, registry, Rules::default())
+    }
+
+    pub fn with_rules(
+        connection: impl Connection + 'static,
+        registry: &Registry,
+        rules: Rules,
+    ) -> Self {
         let components = replicated(registry);
         Self {
             connection: Box::new(connection),
@@ -65,7 +73,7 @@ impl Client {
                 .position(|info| info.name == "Transform")
                 .map(|i| i as u8),
             components,
-            hello: Some(greeting(registry)),
+            hello: Some(greeting(registry, rules.game)),
             closed: None,
             received: Received::default(),
             newest: 0,
@@ -78,7 +86,7 @@ impl Client {
             events: VecDeque::new(),
             player: None,
             answered: 0,
-            prediction: Prediction::new(),
+            prediction: Prediction::new(rules.gravity),
             sent_at: VecDeque::new(),
             waiting: VecDeque::new(),
             now: Duration::ZERO,

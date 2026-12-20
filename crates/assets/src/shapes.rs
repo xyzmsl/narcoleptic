@@ -40,12 +40,23 @@ pub(crate) fn model() -> Model {
             pixelated: true,
             ..Default::default()
         }],
-        materials: vec![material(0.35), material(0.05), checkered],
+        materials: vec![
+            material(0.35),
+            material(0.05),
+            checkered,
+            Material {
+                base_color: Vec4::new(1.0, 0.62, 0.12, 1.0),
+                metallic: 1.0,
+                roughness: 0.35,
+                ..Default::default()
+            },
+        ],
         meshes: vec![
             mesh("Box", vec![cuboid(Vec3::ZERO, Vec3::ONE, 0)]),
             mesh("Sphere", vec![capsule(Vec3::ZERO, 0.5, 1.0)]),
             mesh("Cylinder", vec![cone(0.5)]),
             mesh("Cone", vec![cone(0.0)]),
+            mesh("Coin", vec![coin()]),
             mesh("Capsule", vec![capsule(Vec3::ZERO, 0.5, 2.0)]),
             mesh("Ramp", vec![ramp()]),
             mesh("Floor", vec![cuboid(Vec3::Y * -0.5, FLOOR, 2)]),
@@ -152,6 +163,18 @@ fn cone(top: f32) -> MeshPart {
     part
 }
 
+fn coin() -> MeshPart {
+    let mut part = cone(0.5);
+    for vertex in &mut part.vertices {
+        let Vec3 { x, y, z } = vertex.position;
+        vertex.position = Vec3::new(x * 0.6, -z * 0.6, y * 0.1);
+        let Vec3 { x, y, z } = vertex.normal;
+        vertex.normal = Vec3::new(x, -z, y);
+    }
+    part.material = 3;
+    part
+}
+
 fn capsule(center: Vec3, radius: f32, height: f32) -> MeshPart {
     let mut part = MeshPart::default();
     let straight = height * 0.5 - radius;
@@ -204,6 +227,7 @@ mod tests {
             ("Sphere", 0.52),
             ("Cylinder", 0.78),
             ("Cone", 0.26),
+            ("Coin", 0.028),
             ("Capsule", 1.31),
             ("Ramp", 0.5),
             ("Floor", 1600.0),

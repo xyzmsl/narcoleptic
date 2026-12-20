@@ -72,6 +72,14 @@ All of this is in `crates/net`.
 - **Properties need no extra code:** they are made from the component descriptions. Only details such as units, color pickers and lists of files are added by hand.
 - **Tests without a window:** they click, drag and type in the real interface.
 
+## Projects
+
+- **The folder is the project:** everything a game needs is in one folder, and the engine contains nothing about a specific game. `project.ron` has the rules, and `controls.ron` is separate because a server doesn't need it.
+- **Players of different games can't meet:** client and server compare the game's name and gravity when someone joins.
+- **An exported game is the player program plus the folder:** the program looks for `game/project.ron` next to itself. That way, exporting doesn't compile the game, only the engine, and only once.
+- **Where the programs come from:** the editor uses `programs/Linux` and `programs/Windows` next to itself if they exist. Otherwise it builds them from source. The first way is meant for releases of the editor.
+- **Choices appear when they work:** the editor doesn't show settings that the engine can't do yet.
+
 ## Performance
 
 `cargo run -- --benchmark --size 1920x1080` measures the CPU and GPU time of a scene without a window. The debug overlay (F1) shows the same while playing. At the end of phase 3, the demo needs about 1 ms of each per frame on an RTX 2060, in the development build.

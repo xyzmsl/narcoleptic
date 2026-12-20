@@ -6,9 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+export = []
+
 [dependencies]
 narcoleptic-assets.workspace = true
 narcoleptic-ecs.workspace = true
+narcoleptic-project.workspace = true
 narcoleptic-scene.workspace = true
 narcoleptic-script.workspace = true
 narcoleptic-render.workspace = true
@@ -22,3 +26,6 @@ env_logger.workspace = true
 glam.workspace = true
 log.workspace = true
 png.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+rfd.workspace = true

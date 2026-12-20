@@ -29,9 +29,11 @@ pub struct Prediction {
 }
 
 impl Prediction {
-    pub fn new() -> Self {
+    pub fn new(gravity: f32) -> Self {
+        let mut physics = Physics::follower();
+        physics.set_gravity(gravity);
         Self {
-            physics: Physics::follower(),
+            physics,
             inputs: VecDeque::new(),
             newest: 0,
             base: None,

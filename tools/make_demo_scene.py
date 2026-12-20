@@ -4,7 +4,7 @@ import pathlib
 import bpy
 import numpy as np
 
-ASSETS = pathlib.Path(__file__).resolve().parent.parent / "assets"
+ASSETS = pathlib.Path(__file__).resolve().parent.parent / "demo"
 SIZE = 512
 
 bpy.ops.wm.read_factory_settings(use_empty=True)

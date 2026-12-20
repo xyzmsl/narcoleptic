@@ -50,11 +50,30 @@ pub struct GpuModel {
 
 #[derive(Default)]
 pub struct GpuModels {
-    models: Vec<GpuModel>,
-    files: HashMap<String, Option<usize>>,
+    models: Vec<Option<GpuModel>>,
+    files: HashMap<String, (Option<Arc<Model>>, Option<usize>)>,
+    generation: u64,
 }
 
 impl GpuModels {
+    pub fn refresh(&mut self, assets: &Assets) {
+        if self.generation == assets.generation() {
+            return;
+        }
+        self.generation = assets.generation();
+        let models = &mut self.models;
+        self.files.retain(|file, (known, index)| {
+            let same = match (known, assets.loaded(file)) {
+                (Some(known), Some(now)) => Arc::ptr_eq(known, &now),
+                _ => false,
+            };
+            if let (false, Some(index)) = (same, index) {
+                models[*index] = None;
+            }
+            same
+        });
+    }
+
     pub fn find(
         &mut self,
         gpu: &Gpu,
@@ -64,18 +83,19 @@ impl GpuModels {
         mesh: &str,
     ) -> Option<(usize, std::ops::Range<usize>)> {
         let model = match self.files.get(file) {
-            Some(known) => (*known)?,
+            Some((_, known)) => (*known)?,
             None => {
-                let loaded = assets.model(file).map(|model: Arc<Model>| {
-                    self.models
-                        .push(GpuModel::new(gpu, material_layout, &model));
+                let loaded = assets.model(file);
+                let index = loaded.as_ref().map(|model| {
+                    let model = GpuModel::new(gpu, material_layout, model);
+                    self.models.push(Some(model));
                     self.models.len() - 1
                 });
-                self.files.insert(file.to_owned(), loaded);
-                loaded?
+                self.files.insert(file.to_owned(), (loaded, index));
+                index?
             }
         };
-        let meshes = &mut self.models[model].meshes;
+        let meshes = &mut self.models[model].as_mut()?.meshes;
         if let Some(parts) = meshes.get(mesh) {
             return Some((model, parts.clone()));
         }
@@ -85,7 +105,9 @@ impl GpuModels {
     }
 
     pub fn get(&self, model: usize) -> &GpuModel {
-        &self.models[model]
+        self.models[model]
+            .as_ref()
+            .expect("models in use are never removed")
     }
 }
 

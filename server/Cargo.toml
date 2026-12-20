@@ -12,6 +12,7 @@ narcoleptic-core.workspace = true
 narcoleptic-ecs.workspace = true
 narcoleptic-net.workspace = true
 narcoleptic-physics.workspace = true
+narcoleptic-project.workspace = true
 narcoleptic-scene.workspace = true
 narcoleptic-script.workspace = true
 anyhow.workspace = true

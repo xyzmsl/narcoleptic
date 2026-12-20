@@ -11,7 +11,7 @@ use narcoleptic_assets::Assets;
 use narcoleptic_ecs::{Entity, Registry, World};
 use narcoleptic_physics::{Collider, ColliderShape, Velocity};
 use narcoleptic_scene::{Data, Datum, Name, Parent, Scripts, Transform};
-use narcoleptic_script::{ScriptRunner, Side};
+use narcoleptic_script::{ScriptRunner, Side, definitions};
 
 const DT: f32 = 1.0 / 60.0;
 
@@ -520,7 +520,7 @@ fn the_examples_in_the_guide_work() {
         .skip(1)
         .map(|rest| rest.split("```").next().unwrap())
         .collect();
-    assert_eq!(examples.len(), 4);
+    assert_eq!(examples.len(), 5);
     for (i, text) in examples.iter().enumerate() {
         let side = if i == 3 { Side::Client } else { Side::Server };
         let (mut sim, entity) = Sim::with(side, text);
@@ -532,4 +532,52 @@ fn the_examples_in_the_guide_work() {
             assert_eq!(sim.data(player, "coins"), Some(Datum::Number(1.0)));
         }
     }
+}
+
+#[test]
+fn definitions_describe_everything_scripts_can_use() {
+    let mut registry = Registry::default();
+    narcoleptic_scene::register_components(&mut registry);
+    narcoleptic_physics::register_components(&mut registry);
+    let text = definitions(&registry);
+    for info in registry.iter() {
+        let line = format!("\n    {}: ", info.name);
+        assert_eq!(text.matches(&line).count(), 2, "{}\n{text}", info.name);
+    }
+    for wanted in [
+        "export type PointLight = {\n    color: vector?,\n    candela: number?,",
+        "export type BodyKind = \"Dynamic\" | \"Kinematic\"",
+        "{ Box: vector } | { Sphere: number }",
+        "    Data: { [string]: Datum }?\n",
+        "export type Datum = boolean | number | string | vector | Entity\n",
+        "    Parent: Entity?\n",
+        "    Scripts: { string }?\n",
+        "    rotation: Rotation?,",
+    ] {
+        assert!(text.contains(wanted), "{wanted}\n{text}");
+    }
+    let code = r#"
+        for library, names in {
+            world = { "spawn", "find", "each", "players", "player", "time" },
+            rotation = { "identity", "around", "towards" },
+            sound = { "play" },
+            screen = { "show" },
+        } do
+            local there = if library == "world" then world
+                elseif library == "rotation" then rotation
+                elseif library == "sound" then sound
+                else screen
+            local count = 0
+            for _ in there do
+                count += 1
+            end
+            assert(count == #names, library)
+            for _, name in names do
+                assert(there[name] ~= nil, name)
+            end
+        end
+    "#;
+    assert_eq!(problem_of(Side::Client, code), "no problem");
+    let (left, right) = (text.matches('{').count(), text.matches('}').count());
+    assert_eq!(left, right);
 }
