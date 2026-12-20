@@ -1,12 +1,15 @@
 # Narcoleptic: plan
 
-**Goal for v1:** a small 3D multiplayer game, built in our own editor, scripted in Luau, and running on Linux and Windows.
+**Goal for v1:** an engine for many kinds of games, 2D and 3D, alone or together. Games are built in our own editor, scripted in Luau, and run on Linux and Windows.
+
+**What we measure it against:** a large indie co-op action game, with fast movement, parties of up to 4, a solo home base, small levels and open areas. If the engine can carry that, smaller games fit too. The game itself is a separate project.
 
 ## Design decisions to lock in early
 
 1. **Server-authoritative from the start.** Single-player is just a client talking to a server in the same process, so multiplayer never has to be retrofitted.
 2. **Register each component once.** One Rust derive feeds scene files, the editor inspector, Luau bindings and network replication.
 3. **Separate simulation from rendering.** The simulation runs at a fixed 60 Hz and can run without a window, which gives us the dedicated server and automated tests.
+4. **The engine has no game rules.** Whatever one game may want differently belongs in project settings or scripts. Choices for a new project only fill in settings, so they can all be changed later.
 
 ## Stack
 
@@ -77,6 +80,14 @@ All of this is in `crates/net`.
 
 The phases and their checklists are in [roadmap.md](roadmap.md). Multiplayer comes before scripting and the editor because it is the riskiest part and affects both.
 
+Phases 7 to 13 turn the engine from one demo into a tool for any game:
+
+- **Projects come first**, because the engine still contains rules of the demo, such as how far a player can reach. Every later feature would add more of them.
+- **Scripted movement comes next**, because it is now the riskiest part. Movement is built into the engine today, and clients predict it. Games need their own movement, and it has to give the same result on both sides.
+- **2D uses the same world, physics, scripts and multiplayer as 3D**, seen by a flat camera and limited to a plane. That avoids a second engine. If tile maps show that the 3D physics isn't good enough for this, we use `rapier2d` there.
+- **Looks come late**, because they change only the renderer. Low-poly and stylized need little, and realistic needs the most work.
+- **Every phase ends with a small sample game.** It shows what is missing, and later becomes a starting point for new projects.
+
 ## Testing
 
 - **Each phase:** simulation tests without a window, scene round-trip tests, and network tests with simulated lag and loss.
@@ -84,6 +95,7 @@ The phases and their checklists are in [roadmap.md](roadmap.md). Multiplayer com
 
 ## Main risks
 
-- **Editor scope:** it can grow forever, so v1 gets only the features listed in phase 6.
+- **Editor scope:** it can grow forever, so it gets only what the roadmap lists.
 - **Physics prediction:** we predict only the player's own character. Other objects follow the server, which avoids needing identical physics on every machine.
+- **An engine for everything:** no engine is the best at every kind of game. The sample games decide what gets built, not a list of features.
 - **Library upgrades:** `wgpu` and `egui` change often, so we pin versions and upgrade only between phases.

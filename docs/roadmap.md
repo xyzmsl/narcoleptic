@@ -79,40 +79,113 @@ Sizes are relative: S, M, L. A phase is finished when its "Done when" line is tr
 - [x] Scene save and load from the editor
 - [x] Play button
 
-## Phase 7: The game (L)
+## Phase 7: Projects (M)
 
-**Done when:** a friend can download it and join your server.
+**Done when:** you can create two different games in the editor and give someone a playable copy of each, without touching the engine's code.
 
-- [ ] Skeletal animation
-- [ ] Game UI
-- [ ] Messages from client scripts to server scripts, which menus will need
-- [ ] Linux and Windows packages
-- [ ] The game itself
+- [ ] A project folder with a settings file: name, first scene, 2D or 3D, look, number of players, gravity, controls
+- [ ] Start screen in the editor: new project, open project, recent projects
+- [ ] Choices for a new project, which fill in its settings and first scene. Choices appear once the engine supports them
+- [ ] Project settings in the editor, so that every choice can be changed later
+- [ ] Move rules out of the engine and into the project: reach, fall limits, footstep and impact sounds, number of players
+- [ ] Turn the demo into a project
+- [ ] Export a project as a Linux or Windows folder that runs by itself
+- [ ] Create scripts from the editor, and type definitions so that code editors can complete and check them
+- [ ] Reload models while the editor or the game runs
+- [ ] Test an exported game on a real Windows PC
+
+## Phase 8: Gameplay from scripts (L)
+
+**Done when:** a third-person game with its own movement, menus and two levels is made only from scripts, and feels right with 100 ms of lag.
+
+- [ ] Movement written in scripts, which runs on the server and is predicted by the client
+- [ ] Cameras controlled by scripts, with third-person, first-person, top-down and side view included
+- [ ] Controls that each project defines itself
+- [ ] Messages between client and server scripts
+- [ ] Game UI: menus, health bars, inventories, with gamepad support
+- [ ] Let scripts look for what is in a direction or near a place
+- [ ] Hit detection that is fair to players with lag
+- [ ] Change levels while playing, and keep chosen data
+- [ ] Saved games, with versions so that old ones keep working
+- [ ] Play with several players from the editor
+
+## Phase 9: Characters and effects (L)
+
+**Done when:** a small co-op mission with animated enemies that find their way to the players is fun to play.
+
+- [ ] Skeletal animation from glTF
+- [ ] Blending, separate upper and lower body, and events such as footsteps
+- [ ] Attach things to bones, such as weapons
+- [ ] Particles and trails
+- [ ] Pathfinding for enemies
+- [ ] Sound groups with their own volume, and music that changes with the action
+
+## Phase 10: 2D (M)
+
+**Done when:** a small 2D platformer with two players is made in the editor.
+
+- [ ] Flat camera without perspective
+- [ ] Sprites, sprite sheets and frame animation, with layers
+- [ ] Tile maps, with painting in the editor
+- [ ] Physics and movement limited to a plane
+- [ ] 2D view, gizmos and snapping in the editor
+- [ ] 2D starting points for new projects
+
+## Phase 11: Large worlds (L)
+
+**Done when:** you can cross a world of 4 x 4 km without pauses, with four players in different places.
+
+- [ ] Load models, sounds and scenes in the background
+- [ ] Split a world into pieces that load and unload around the players
+- [ ] Reusable groups of objects, placed many times and edited once
+- [ ] Terrain, with shaping and painting in the editor
+- [ ] Grass and trees in large numbers
+- [ ] Simpler models in the distance, and skipping what is hidden behind walls
+- [ ] Precise positions far from the center of the world
+- [ ] Send players only what is near them
+- [ ] Faster replication. Inside one program, 10,000 moving objects take about 17 ms per tick, which is too slow for 60 ticks per second. Over a network, about 400 moving objects fit in one tick
+- [ ] Levels built by scripts while the game runs, such as rooms in a random order
+- [ ] Compressed textures in cooked files, to use less GPU memory
+- [ ] Keep still objects in shadow maps while others move. One moving object currently redraws every map it is in
+
+## Phase 12: Looks (L)
+
+**Done when:** the same scene looks good as a realistic, a stylized and a low-poly game, only by changing project settings.
+
+- [ ] Materials as files of their own, with an editor for them
+- [ ] Spot lights (currently skipped with a warning)
+- [ ] All looks: smooth edges, bloom, fog, color grading
+- [ ] Realistic: reflections and indirect light from the scene itself, so that rooms don't get sky light through their roof, and soft contact shadows
+- [ ] Stylized: light in steps, outlines, colored shadows
+- [ ] Low-poly and retro: low resolution, few colors, hard pixels
+- [ ] Custom shaders
+- [ ] Graphics settings for players, from weak to strong computers
+
+## Phase 13: Online and release (M)
+
+**Done when:** a developer we don't know makes a small game with the guides alone, and their friends join it over the internet.
+
+- [ ] Parties: invite friends from your own solo world, then move to a level together
+- [ ] Join without forwarding a port in the router
+- [ ] Names, passwords or invitations for servers. Anyone who can reach the port can join
+- [ ] Notice when a player has different models or scripts, or send them
+- [ ] Guides for a first 3D game and a first 2D game
+- [ ] Downloads of the editor for Linux and Windows
+- [ ] Automatic tests on GitHub for every change
+- [ ] A license, so that others may use the engine
 
 ## Unscheduled
 
 Found while building, not yet assigned to a phase.
 
-- [ ] Spot lights (currently skipped with a warning)
 - [x] Draw many copies of the same mesh at once
-- [ ] Keep still objects in shadow maps while others move. One moving object currently redraws every map it is in
-- [ ] Save what physics remembers, so that a saved scene continues exactly
 - [x] Characters that can be seen
-- [ ] Third-person camera
-- [ ] Faster replication. Inside one program, 10,000 moving objects take about 17 ms per tick, which is too slow for 60 ticks per second. Over a network, about 400 moving objects fit in one tick
-- [ ] Names, passwords or invitations for servers. Anyone who can reach the port can join
-- [ ] Send missing models and scripts to players who join, or at least notice that they differ
-- [ ] Let scripts look for what is in a direction or near a place
-- [ ] Type definitions for scripts, so that code editors can complete and check them
-- [ ] Load models in the background, so that new ones don't cause a pause
-- [ ] Reload models while the editor or the game runs
-- [ ] Change the colors of a model in the editor
+- [ ] Save what physics remembers, so that a saved scene continues exactly
 - [ ] Copy and paste between scenes
 - [ ] Look at and change objects in the editor while playing
-- [ ] Play with several players from the editor
-- [ ] Compressed textures in cooked files, to use less GPU memory
-- [ ] Reflections and indirect light from the scene itself, so that rooms don't get sky light through their roof
+- [ ] Remember the layout of the editor
+- [ ] FBX models
 
 ## Not in v1
 
-Global illumination, terrain streaming, visual scripting, macOS, mobile and consoles.
+Servers for more than 32 players, accounts and matchmaking, visual scripting, macOS, mobile and consoles.
