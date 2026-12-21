@@ -60,12 +60,8 @@ impl Language {
             Self::Python => "Easy to read. The slowest one, but fine for the rules of a game",
             Self::JavaScript => "The language of the web",
             Self::TypeScript => "JavaScript that knows its types, so your code editor helps more",
-            Self::Rust => {
-                "Very fast. Needs Rust on your computer, but not on the computers of players"
-            }
-            Self::Cpp => {
-                "Very fast. Needs LLVM on your computer, but not on the computers of players"
-            }
+            Self::Rust => "For heavy calculations. You need Rust, but your players don't",
+            Self::Cpp => "For heavy calculations. You need LLVM, but your players don't",
         }
     }
 

@@ -121,6 +121,8 @@ Sizes are relative: S, M, L. A phase is finished when its "Done when" line is tr
 - [x] Descriptions for code editors in every language
 - [ ] Try the descriptions in a code editor with every language
 - [ ] Build Rust and C++ scripts on a real Windows PC
+- [ ] Exchange components with the other languages as fast as with Luau
+- [ ] Leave languages out of exported games that they don't use. All of them together add about 35 MB
 
 ## Phase 9: Characters and effects (L)
 

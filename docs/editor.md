@@ -27,7 +27,7 @@ The same window is where you add and remove the actions of the game, such as `da
 **Project → Export** makes a folder that runs on its own. Give the whole folder to others. They need a graphics card that supports Vulkan.
 
 - The game contains scenes, scripts, sounds and prepared models, but not your `.glb` and `.blend` files. Anyone can read the scenes and scripts, except that scripts in Rust and C++ are included without their source code.
-- When the editor runs from source, it builds the programs first. That takes a few minutes the first time. You can continue working, but keep the editor open. For Windows games on Linux, you need what the [readme](../README.md) lists for Windows builds.
+- When the editor runs from source, it builds the programs first. That can take ten minutes the first time. You can continue working, but keep the editor open. For Windows games on Linux, you need what the [readme](../README.md) lists for Windows builds.
 - Linux games need a system that is about as new as the one they were built on.
 - Playing together has no menu yet. Start the game from a terminal with `--host`, or `--connect ADDRESS`.
 - If something goes wrong, look at `logs` in `~/.local/share/narcoleptic`, or `%APPDATA%\narcoleptic` on Windows.

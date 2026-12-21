@@ -5,10 +5,10 @@ You can write a game in any of these, and mix them. You choose one for a new pro
 | | Files | Good for | Needs |
 |---|---|---|---|
 | Luau | `.luau` | Most games. Simple, fast, and changes keep the script's values | Nothing |
-| Python | `.py` | People who know Python. The slowest one | Nothing |
+| Python | `.py` | People who know Python, and games with few scripts. The slowest one | Nothing |
 | JavaScript | `.js` | People who know the web | Nothing |
 | TypeScript | `.ts` | The same, with types, so your code editor helps more | Nothing |
-| Rust | `.rs` | Heavy work, such as large crowds | [Rust](https://rustup.rs) and `rustup target add wasm32-unknown-unknown` |
+| Rust | `.rs` | Heavy calculations | [Rust](https://rustup.rs) and `rustup target add wasm32-unknown-unknown` |
 | C++ | `.cpp` | The same | [LLVM](https://releases.llvm.org) with `clang++` and `wasm-ld` |
 
 Only you need Rust or LLVM. Players of an exported game need nothing.
@@ -145,7 +145,20 @@ After a change, Rust and C++ scripts start from the beginning. The other languag
 - **Time:** a script that works for more than about 0.1 seconds at once is stopped, in every language.
 - **Memory:** 64 MB for each engine and side. Luau, JavaScript with TypeScript, Rust and C++ are separate engines. Python has no limit.
 - **Trust:** no script can open files, use the network or start programs in the normal way. Python is easier to break out of than the others, so only play Python games from people you trust.
-- **Speed:** in a test with only arithmetic, C++ was about 4 times as fast as Luau, JavaScript took 3 times as long and Python 18 times. Most scripts mainly ask the engine to do things, where the difference is smaller.
+
+## Speed
+
+Measured in the development build. Exported games are faster.
+
+| | 1000 scripts that each move something, per tick | Arithmetic, compared to Luau |
+|---|---|---|
+| Luau | 5 ms | |
+| Rust | 9 ms | 4 times as fast |
+| C++ | 14 ms | 4 times as fast |
+| JavaScript, TypeScript | 18 ms | 3 times as slow |
+| Python | 26 ms | 20 times as slow |
+
+A tick has 16 ms for everything. So Luau is the best choice for many small scripts, because it exchanges things with the engine the fastest. Rust and C++ pay off when a script calculates a lot before it answers.
 
 ## Help in your code editor
 

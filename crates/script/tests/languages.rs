@@ -564,7 +564,7 @@ fn speed() {
         "    n = 0\n    for i in range(1000): n = n + i % 7",
         "let n = 0; for (let i = 0; i < 1000; i++) n = n + i % 7;",
         "let n: number = 0; for (let i = 0; i < 1000; i++) n = n + i % 7;",
-        "let mut n = 0.0; for i in 0..1000 { n += std::hint::black_box(i as f32) % 7.0 } self.n = n",
+        "let mut n = 0.0; for i in 0..1000 { n += std::hint::black_box(i % 7) as f32 } self.n = n",
         "volatile float s = 0; for (int i = 0; i < 1000; i++) s = s + i % 7;",
     ];
     for (codes, work) in std::iter::once(&luau).chain(&CODES).zip(work) {

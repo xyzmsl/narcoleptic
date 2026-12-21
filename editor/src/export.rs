@@ -187,7 +187,7 @@ fn programs(system: System, say: &dyn Fn(String)) -> Result<PathBuf> {
         system.name()
     );
     say(format!(
-        "Building the programs for {}. The first time takes a few minutes",
+        "Building the programs for {}. The first time can take ten minutes",
         system.name()
     ));
     if let Err(error) = build(&source, system, say) {
