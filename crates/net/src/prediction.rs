@@ -119,8 +119,8 @@ impl Prediction {
             let intent =
                 PlayerIntent::from_player(self.actions.clone(), input).watched_by(world, player);
             let steered = self.movement.steer(world, player, &mut body, &intent, dt);
-            let mut physics = self.physics.borrow_mut();
-            physics.advance(player, &mut body, &intent, steered, dt);
+            let physics = self.physics.borrow();
+            physics.look_ahead(player, &mut body, &intent, steered, dt);
         }
         Some(self.shifted(body))
     }

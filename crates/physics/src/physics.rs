@@ -114,21 +114,29 @@ impl Physics {
             return;
         };
         if self.follows {
-            let middle = body.feet + Vec3::Y * Walker::middle(&walker.settings);
-            self.world.bodies[walker.body].set_position(pose(middle, glam::Quat::IDENTITY), true);
+            let place = walker.place(body.feet);
+            self.world.bodies[walker.body].set_position(place, true);
         }
-        let moved = if steered {
-            walker.glide(&mut self.world, &mut body.motion, dt)
-        } else {
-            let input = intent.character();
-            let aim = intent.aims.then_some(intent.input.yaw);
-            walker.turn(&mut body.rotation, &input, aim, dt);
-            walker.walk(&mut self.world, &input, &mut body.motion, dt)
-        };
-        body.feet += moved;
+        let place = *self.world.bodies[walker.body].position();
+        let slide = walker.step(&self.world, place, body, intent, steered, dt);
+        walker.push(&mut self.world, &slide, dt);
         if !self.follows {
             let rigid = &mut self.world.bodies[walker.body];
-            rigid.set_next_kinematic_translation(rigid.translation() + to_rapier(moved));
+            rigid.set_next_kinematic_translation(rigid.translation() + to_rapier(slide.moved));
+        }
+    }
+
+    pub fn look_ahead(
+        &self,
+        character: Entity,
+        body: &mut CharacterBody,
+        intent: &PlayerIntent,
+        steered: bool,
+        dt: f32,
+    ) {
+        if let Some(walker) = self.walkers.get(&character) {
+            let place = walker.place(body.feet);
+            walker.step(&self.world, place, body, intent, steered, dt);
         }
     }
 

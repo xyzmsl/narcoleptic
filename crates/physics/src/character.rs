@@ -4,7 +4,9 @@ use glam::{Quat, Vec3};
 use narcoleptic_ecs::{Component, Entity, Reflect, World};
 use narcoleptic_scene::{Datum, Transform};
 use rapier3d::{
-    control::{CharacterAutostep, CharacterLength, KinematicCharacterController},
+    control::{
+        CharacterAutostep, CharacterCollision, CharacterLength, KinematicCharacterController,
+    },
     math::Pose,
     parry::query::ShapeCastOptions,
     pipeline::QueryFilter,
@@ -13,7 +15,7 @@ use rapier3d::{
 
 use crate::{
     input::PlayerIntent,
-    math::{from_rapier, to_rapier},
+    math::{from_rapier, pose, to_rapier},
 };
 
 const GAP: f32 = 0.02;
@@ -145,9 +147,10 @@ impl Movement for BuiltIn {
     }
 }
 
-struct Slide {
-    moved: Vec3,
+pub(crate) struct Slide {
+    pub moved: Vec3,
     grounded: bool,
+    collisions: Vec<CharacterCollision>,
 }
 
 pub(crate) struct Walker {
@@ -176,7 +179,35 @@ impl Walker {
         (settings.height * 0.5).max(settings.radius) + GAP
     }
 
-    pub fn turn(&self, rotation: &mut Quat, input: &CharacterInput, aim: Option<f32>, dt: f32) {
+    pub fn place(&self, feet: Vec3) -> Pose {
+        pose(
+            feet + Vec3::Y * Self::middle(&self.settings),
+            Quat::IDENTITY,
+        )
+    }
+
+    pub fn step(
+        &self,
+        world: &PhysicsWorld,
+        place: Pose,
+        body: &mut Body,
+        intent: &PlayerIntent,
+        steered: bool,
+        dt: f32,
+    ) -> Slide {
+        let slide = if steered {
+            self.glide(world, place, &mut body.motion, dt)
+        } else {
+            let input = intent.character();
+            let aim = intent.aims.then_some(intent.input.yaw);
+            self.turn(&mut body.rotation, &input, aim, dt);
+            self.walk(world, place, &input, &mut body.motion, dt)
+        };
+        body.feet += slide.moved;
+        slide
+    }
+
+    fn turn(&self, rotation: &mut Quat, input: &CharacterInput, aim: Option<f32>, dt: f32) {
         match (self.settings.faces, aim) {
             (Facing::Aim, Some(yaw)) => *rotation = Quat::from_rotation_y(yaw),
             (Facing::Aim, None) => {}
@@ -192,13 +223,14 @@ impl Walker {
         }
     }
 
-    pub fn walk(
+    fn walk(
         &self,
-        world: &mut PhysicsWorld,
+        world: &PhysicsWorld,
+        place: Pose,
         input: &CharacterInput,
         motion: &mut CharacterMotion,
         dt: f32,
-    ) -> Vec3 {
+    ) -> Slide {
         let settings = &self.settings;
         let speed = if input.run {
             settings.run_speed
@@ -228,20 +260,26 @@ impl Walker {
         };
 
         let by = walking * dt + Vec3::Y * climb;
-        let slide = self.slide(world, by, climb <= 0.0, motion.grounded, dt);
+        let slide = self.slide(world, place, by, climb <= 0.0, motion.grounded, dt);
         let hit_ceiling = climb > 0.0 && slide.moved.y < climb * 0.5;
         if hit_ceiling {
             rising = 0.0;
         }
         motion.grounded = slide.grounded && rising <= 0.0;
         motion.velocity = walking + Vec3::Y * if motion.grounded { 0.0 } else { rising };
-        slide.moved
+        slide
     }
 
-    pub fn glide(&self, world: &mut PhysicsWorld, motion: &mut CharacterMotion, dt: f32) -> Vec3 {
+    fn glide(
+        &self,
+        world: &PhysicsWorld,
+        place: Pose,
+        motion: &mut CharacterMotion,
+        dt: f32,
+    ) -> Slide {
         let by = motion.velocity * dt;
         let snaps = motion.grounded && by.y <= 0.0;
-        let slide = self.slide(world, by, snaps, motion.grounded, dt);
+        let slide = self.slide(world, place, by, snaps, motion.grounded, dt);
         if by.y > 0.0 && slide.moved.y < by.y * 0.5 {
             motion.velocity.y = 0.0;
         }
@@ -249,34 +287,24 @@ impl Walker {
         if motion.grounded {
             motion.velocity.y = 0.0;
         }
-        slide.moved
+        slide
     }
 
     fn slide(
         &self,
-        world: &mut PhysicsWorld,
+        world: &PhysicsWorld,
+        mut place: Pose,
         by: Vec3,
         snaps: bool,
         stood: bool,
         dt: f32,
     ) -> Slide {
-        let settings = &self.settings;
+        let height = CharacterLength::Absolute(self.settings.step_height);
         let controller = KinematicCharacterController {
-            offset: CharacterLength::Absolute(GAP),
-            autostep: Some(CharacterAutostep {
-                max_height: CharacterLength::Absolute(settings.step_height),
-                min_width: CharacterLength::Absolute(settings.radius * 0.5),
-                include_dynamic_bodies: false,
-            }),
-            max_slope_climb_angle: settings.max_slope.to_radians(),
-            min_slope_slide_angle: settings.max_slope.to_radians(),
-            snap_to_ground: snaps.then_some(CharacterLength::Absolute(settings.step_height)),
-            ..Default::default()
+            snap_to_ground: snaps.then_some(height),
+            ..self.controller()
         };
-        let filter = QueryFilter::default()
-            .exclude_rigid_body(self.body)
-            .exclude_sensors();
-        let mut place = *world.bodies[self.body].position();
+        let filter = self.others();
         let restore_gap = KinematicCharacterController {
             offset: CharacterLength::Absolute(1e-4),
             snap_to_ground: None,
@@ -308,23 +336,47 @@ impl Walker {
             desired,
             |collision| collisions.push(collision),
         );
+        Slide {
+            moved: from_rapier(movement.translation) + from_rapier(pushed_out),
+            grounded: movement.grounded,
+            collisions,
+        }
+    }
+
+    pub fn push(&self, world: &mut PhysicsWorld, slide: &Slide, dt: f32) {
         let mut queries = world.broad_phase.as_query_pipeline_mut(
             world.narrow_phase.query_dispatcher(),
             &mut world.bodies,
             &mut world.colliders,
-            filter,
+            self.others(),
         );
-        controller.solve_character_collision_impulses(
+        self.controller().solve_character_collision_impulses(
             dt,
             &mut queries,
             &*self.shape,
-            settings.mass,
-            &collisions,
+            self.settings.mass,
+            &slide.collisions,
         );
+    }
 
-        Slide {
-            moved: from_rapier(movement.translation) + from_rapier(pushed_out),
-            grounded: movement.grounded,
+    fn others(&self) -> QueryFilter<'static> {
+        QueryFilter::default()
+            .exclude_rigid_body(self.body)
+            .exclude_sensors()
+    }
+
+    fn controller(&self) -> KinematicCharacterController {
+        let settings = &self.settings;
+        KinematicCharacterController {
+            offset: CharacterLength::Absolute(GAP),
+            autostep: Some(CharacterAutostep {
+                max_height: CharacterLength::Absolute(settings.step_height),
+                min_width: CharacterLength::Absolute(settings.radius * 0.5),
+                include_dynamic_bodies: false,
+            }),
+            max_slope_climb_angle: settings.max_slope.to_radians(),
+            min_slope_slide_angle: settings.max_slope.to_radians(),
+            ..Default::default()
         }
     }
 

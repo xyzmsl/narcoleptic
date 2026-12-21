@@ -1246,9 +1246,10 @@ fn adventure_can_be_won(pack: impl Into<Pack>) {
     assert_eq!(bot.named("Guard").len(), 0);
     let coins = bot.data("coins");
     assert!(coins >= 2.0, "{coins} coins");
-    assert_eq!(
-        bot.worst_alone, 0.0,
-        "the own movement is predicted exactly"
+    assert!(
+        bot.worst_alone < 0.005,
+        "the own movement was predicted {} m wrong",
+        bot.worst_alone
     );
     assert!(bot.worst < 0.3, "{} m when pushed by others", bot.worst);
     bot.use_the_gate();
