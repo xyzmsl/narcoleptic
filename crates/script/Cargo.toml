@@ -23,6 +23,9 @@ swc_common = { workspace = true, optional = true }
 swc_ts_fast_strip = { workspace = true, optional = true }
 wasmtime = { workspace = true, optional = true }
 
+[dev-dependencies]
+env_logger.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 rustpython-host_env = { workspace = true, optional = true }
 windows-sys = { workspace = true, optional = true }

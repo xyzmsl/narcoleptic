@@ -296,10 +296,10 @@ impl Python {
                 set("_side", vm.ctx.new_str(side).into())?;
                 set("__name__", vm.ctx.new_str(PRELUDE_NAME).into())?;
                 let caller = state.clone();
-                let call = vm.new_function(
-                    "_nl",
-                    move |arguments: FuncArgs, vm: &VirtualMachine| caller.call(vm, arguments),
-                );
+                let call = vm
+                    .new_function("_nl", move |arguments: FuncArgs, vm: &VirtualMachine| {
+                        caller.call(vm, arguments)
+                    });
                 set("_nl", call.into())?;
                 let runner = state.clone();
                 let run_file = vm.new_function(
@@ -371,7 +371,10 @@ fn explain(vm: &VirtualMachine, error: &PyBaseExceptionRef) -> Problem {
     let mut trace = String::new();
     let _ = vm.write_exception(&mut trace, error);
     let place = trace.lines().rev().find_map(|line| {
-        let (file, rest) = line.trim().strip_prefix("File \"")?.split_once("\", line ")?;
+        let (file, rest) = line
+            .trim()
+            .strip_prefix("File \"")?
+            .split_once("\", line ")?;
         let line = rest.split(',').next()?;
         file.ends_with(".py").then(|| format!("{file}:{line}: "))
     });

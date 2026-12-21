@@ -39,7 +39,7 @@ rustpython-host_env = { version = "=0.6.0", features = ["ctypes"] }
 windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography"] }
 swc_common = "28"
 swc_ts_fast_strip = "62"
-wasmtime = { version = "51", default-features = false, features = ["addr2line", "cranelift", "runtime", "std"] }
+wasmtime = { version = "51", default-features = false, features = ["addr2line", "cranelift", "parallel-compilation", "runtime", "std"] }
 kira = { version = "0.12", default-features = false, features = ["cpal", "ogg", "vorbis", "wav", "pcm"] }
 egui = { version = "0.38", features = ["default_fonts", "monochrome_emoji_fonts"] }
 egui_dock = { version = "0.23", default-features = false }
@@ -69,6 +69,11 @@ urlencoding = "2"
 syn = "2"
 quote = "1"
 proc-macro2 = "1"
+
+[patch.crates-io]
+malachite-base = { path = "crates/python-numbers/base" }
+malachite-bigint = { path = "crates/python-numbers/bigint" }
+malachite-q = { path = "crates/python-numbers/q" }
 
 [profile.dev]
 opt-level = 1

@@ -11,6 +11,7 @@ use narcoleptic_runtime::{
     egui::{self, Color32, ComboBox, DragValue, RichText, Ui},
     key_name,
 };
+use narcoleptic_script::Language;
 use player::DEFAULT_CONTROLS;
 
 use crate::{
@@ -48,6 +49,17 @@ pub struct SettingsForm {
     page: Page,
     waiting: Option<Waiting>,
     new_action: String,
+}
+
+pub fn choose_language(ui: &mut Ui, language: &mut Language) {
+    ComboBox::from_id_salt("language")
+        .selected_text(language.name())
+        .show_ui(ui, |ui| {
+            for other in Language::ALL {
+                ui.selectable_value(language, other, other.name())
+                    .on_hover_text(other.about());
+            }
+        });
 }
 
 impl SettingsForm {
@@ -174,6 +186,10 @@ impl SettingsForm {
             );
             row(ui, "First scene", "Where the game starts", |ui| {
                 choose(ui, "scene", &mut project.first_scene, &files.scenes, false);
+            });
+            let hint = "What new scripts are written in. The others stay as they are";
+            row(ui, "Language", hint, |ui| {
+                choose_language(ui, &mut project.language);
             });
             row(ui, "Players", "How many can play together", |ui| {
                 ui.add(DragValue::new(&mut project.players).range(1..=MOST_PLAYERS));

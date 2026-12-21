@@ -3,6 +3,8 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     rc::Rc,
+    sync::mpsc::{Receiver, TryRecvError, channel},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -20,21 +22,22 @@ use narcoleptic_runtime::{
     },
 };
 use narcoleptic_scene::{save_scene_text, scene_of, spawn_model, spawn_scene};
-use narcoleptic_script::Side;
+use narcoleptic_script::{Builder, Language, Side};
 use player::{DEFAULT_CONTROLS, Line, Sandbox, Solo, load_controls, play_alone, starting_camera};
 use server::{GameServer, registry, saves_folder};
 
 use crate::{
     document::{Document, Id},
     files::{FileAction, Files, Item, scene_file, script_file},
-    forms::{Answer, ERROR, ExportAnswer, ExportForm, SettingsForm},
+    forms::{Answer, ERROR, ExportAnswer, ExportForm, SettingsForm, choose_language},
     gizmo::Mode,
     guests::{Guests, LAGS, MOST_GUESTS, PlayOptions},
     inspector::{Ask, Inspector},
     launch,
     pick::{Meshes, corners},
-    projects::{refresh_types, starting_script},
+    projects::refresh_types,
     stage::Stage,
+    starts::starting_script,
     templates::{self, OTHERS, SHAPE_NAMES, Template},
     tree::{Tree, TreeAction},
     viewport::{Scene, ViewAction, Viewport},
@@ -75,6 +78,7 @@ enum Dialog {
     NewScript {
         name: String,
         side: Side,
+        language: Language,
         onto: Option<Id>,
     },
     Keys,
@@ -91,6 +95,12 @@ struct Playing {
     game: Box<Sandbox>,
     stopped_world: World,
     _guests: Guests,
+}
+
+struct Building {
+    result: Receiver<Result<(), String>>,
+    state: String,
+    then_play: bool,
 }
 
 pub struct Editor {
@@ -117,6 +127,9 @@ pub struct Editor {
     controls: Controls,
     looking: bool,
     playing: Option<Playing>,
+    builder: Option<Builder>,
+    building: Option<Building>,
+    failed: String,
     pub play_options: PlayOptions,
     dialog: Option<Dialog>,
     message: Option<Message>,
@@ -141,8 +154,9 @@ impl Editor {
             );
         }
         let assets = Rc::new(Assets::new(&folder));
-        refresh_types(&folder);
         let registry = registry();
+        let is_project = folder.join(PROJECT_FILE).exists();
+        let builder = is_project.then(|| Builder::new(&folder, &registry));
         let mut editor = Self {
             files: Files::new(assets.clone()),
             document: Document::new(registry.clone(), templates::new_scene()),
@@ -167,6 +181,9 @@ impl Editor {
             camera: None,
             looking: false,
             playing: None,
+            builder,
+            building: None,
+            failed: String::new(),
             play_options: PlayOptions::default(),
             dialog: None,
             message: None,
@@ -180,7 +197,73 @@ impl Editor {
             editor.file = Some(name.into_owned());
             editor.say("This is a new scene. Save it to create the file");
         }
+        editor.refresh_types();
+        editor.build_scripts(false);
         Ok(editor)
+    }
+
+    fn refresh_types(&self) {
+        refresh_types(&self.folder, self.project.language, &self.files.scripts);
+    }
+
+    fn has_compiled_scripts(&self) -> bool {
+        let compiled = |file: &String| Language::of(file).is_some_and(Language::is_compiled);
+        self.files.scripts.iter().any(compiled)
+    }
+
+    fn build_scripts(&mut self, then_play: bool) -> bool {
+        if let Some(building) = &mut self.building {
+            building.then_play |= then_play;
+            return true;
+        }
+        let Some(builder) = &self.builder else {
+            return false;
+        };
+        if !self.has_compiled_scripts() || builder.is_ready() {
+            return false;
+        }
+        let state = builder.state();
+        if !then_play && state == self.failed {
+            return true;
+        }
+        let builder = builder.clone();
+        let (sender, result) = channel();
+        thread::spawn(move || {
+            let _ = sender.send(builder.build().map_err(|error| error.text));
+        });
+        self.building = Some(Building {
+            result,
+            state,
+            then_play,
+        });
+        true
+    }
+
+    fn finish_building(&mut self, world: &mut World) {
+        let Some(building) = &self.building else {
+            return;
+        };
+        let result = match building.result.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("the scripts could not be built".to_owned()),
+        };
+        let Some(building) = self.building.take() else {
+            return;
+        };
+        match result {
+            Ok(()) => {
+                self.failed.clear();
+                self.message.take_if(|message| message.problem);
+                if building.then_play && self.playing.is_none() {
+                    self.play(world);
+                }
+            }
+            Err(error) => {
+                self.failed = building.state;
+                self.complain(error);
+            }
+        }
     }
 
     pub fn folder(&self) -> &Path {
@@ -374,6 +457,10 @@ impl Editor {
     fn play(&mut self, world: &mut World) {
         self.viewport.cancel(&mut self.document);
         self.document.seal();
+        self.files.read();
+        if self.build_scripts(true) {
+            return;
+        }
         let start = || {
             let mut game_world = World::new();
             spawn_scene(self.document.scene(), &mut game_world, &self.registry)?;
@@ -757,8 +844,9 @@ impl Editor {
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
         }
-        write_whole(&path, starting_script(file))?;
+        write_whole(&path, &starting_script(file))?;
         self.files.read();
+        self.refresh_types();
         if let Some(id) = onto.filter(|&id| self.document.contains(id)) {
             self.add_script(id, file.to_owned());
         }
@@ -777,7 +865,7 @@ impl Editor {
                         Ok(()) => {
                             self.project = form.project.clone();
                             self.settings = None;
-                            refresh_types(&self.folder);
+                            self.refresh_types();
                             self.say("Saved the project settings");
                         }
                         Err(error) => form.problem = Some(format!("{error:#}")),
@@ -858,6 +946,7 @@ impl Editor {
         self.dialog = Some(Dialog::NewScript {
             name: String::new(),
             side: Side::Server,
+            language: self.project.language,
             onto,
         });
     }
@@ -935,10 +1024,10 @@ impl Editor {
             .and_then(|playing| playing.game.script_problem());
         ui.horizontal(|ui| {
             if let Some(problem) = problem {
-                ui.colored_label(ERROR, format!("⚠ {problem}"));
+                show_problem(ui, &problem);
             } else if let Some(message) = &self.message {
                 if message.problem {
-                    ui.colored_label(ERROR, format!("⚠ {}", message.text));
+                    show_problem(ui, &message.text);
                 } else {
                     ui.label(&message.text);
                 }
@@ -952,6 +1041,10 @@ impl Editor {
                 ui.weak("Right mouse: look and fly (WASD, Q, E). Wheel: zoom. Middle mouse: pan");
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.building.is_some() {
+                    ui.spinner();
+                    ui.label("Building the scripts");
+                }
                 if let Some(line) = self.export.as_ref().and_then(ExportForm::progress) {
                     ui.spinner();
                     ui.label(line);
@@ -1146,6 +1239,7 @@ impl Editor {
                 Dialog::NewScript {
                     mut name,
                     mut side,
+                    mut language,
                     onto,
                 } => {
                     ui.heading("New script");
@@ -1165,7 +1259,11 @@ impl Editor {
                     ] {
                         ui.radio_value(&mut side, choice, text);
                     }
-                    let file = script_file(&name, side);
+                    ui.horizontal(|ui| {
+                        ui.label("Language");
+                        choose_language(ui, &mut language);
+                    });
+                    let file = script_file(&name, side, language);
                     let there = file
                         .as_ref()
                         .filter(|file| self.files.scripts.contains(file));
@@ -1195,7 +1293,12 @@ impl Editor {
                         } else if ui.button("Cancel").clicked() {
                             open = None;
                         } else {
-                            open = Some(Dialog::NewScript { name, side, onto });
+                            open = Some(Dialog::NewScript {
+                                name,
+                                side,
+                                language,
+                                onto,
+                            });
                         }
                     });
                 }
@@ -1480,9 +1583,14 @@ impl Game for Editor {
     fn screen_ui(&mut self, world: &mut World, ui: &mut Ui) {
         let context = ui.ctx().clone();
         self.pixels_per_point = context.pixels_per_point();
-        if self.files.refresh() && self.playing.is_none() {
-            for file in self.assets.refresh() {
-                self.say(format!("Reloaded {file}"));
+        self.finish_building(world);
+        if self.files.refresh() {
+            if self.playing.is_some() {
+                self.build_scripts(false);
+            } else {
+                for file in self.assets.refresh() {
+                    self.say(format!("Reloaded {file}"));
+                }
             }
         }
         if self.generation != self.assets.generation() {
@@ -1544,5 +1652,18 @@ impl Game for Editor {
 
     fn wants_to_close(&self) -> bool {
         self.closing
+    }
+}
+
+fn show_problem(ui: &mut Ui, problem: &str) {
+    let first = problem.lines().next().unwrap_or_default();
+    let more = problem.lines().count().saturating_sub(1);
+    let text = match more {
+        0 => format!("⚠ {first}"),
+        more => format!("⚠ {first} (and {more} more)"),
+    };
+    let label = ui.colored_label(ERROR, text);
+    if more > 0 {
+        label.on_hover_text(problem);
     }
 }

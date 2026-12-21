@@ -263,11 +263,6 @@
         if (typeof value === "function") freeze(value.prototype);
         defineProperty(globalThis, name, { value: freeze(value), enumerable: true });
     }
-    for (const name of Object.getOwnPropertyNames(globalThis)) {
-        const value = globalThis[name];
-        if (typeof value === "function") freeze(value.prototype);
-        if (value && name !== "globalThis" && /^(object|function)$/.test(typeof value)) freeze(value);
-    }
     freeze(globalThis);
 
     const base = side === "movement" ? Mover : Script;

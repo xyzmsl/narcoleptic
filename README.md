@@ -1,6 +1,6 @@
 # Narcoleptic
 
-Narcoleptic is a 3D game engine written in Rust. It has a level editor, physics, sound, multiplayer, game menus and Luau scripts, and uses models from Blender. See the [editor guide](docs/editor.md), the [scripting guide](docs/scripting.md), the [plan](docs/plan.md) and the [roadmap](docs/roadmap.md).
+Narcoleptic is a 3D game engine written in Rust. It has a level editor, physics, sound, multiplayer, game menus and scripts in Luau, Python, JavaScript, TypeScript, Rust or C++, and uses models from Blender. See the [editor guide](docs/editor.md), the [scripting guide](docs/scripting.md), the [languages](docs/languages.md), the [plan](docs/plan.md) and the [roadmap](docs/roadmap.md).
 
 ```sh
 cargo run                                      # run the demo
@@ -12,7 +12,7 @@ cargo test --workspace                         # some tests need a GPU
 cargo run --target x86_64-pc-windows-gnu       # Windows build, run through Wine
 ```
 
-Building needs a C++ compiler, for Luau. The Windows build needs `mingw-w64-gcc` and `rustup target add x86_64-pc-windows-gnu`.
+Building needs a C++ compiler, for Luau and JavaScript. Games with Rust or C++ scripts [need a little more](docs/languages.md), and so do the tests. The Windows build needs `mingw-w64-gcc` and `rustup target add x86_64-pc-windows-gnu`.
 
 ## Controls
 
@@ -76,7 +76,7 @@ Some useful components. `demo/demo.scene.ron` has examples of all of them:
 | `crates/physics` | Solid things and characters |
 | `crates/audio` | Sounds and music |
 | `crates/net` | Multiplayer |
-| `crates/script` | Luau scripts |
+| `crates/script` | Scripts in all languages |
 | `crates/render` | The renderer |
 | `crates/runtime` | Window, main loop, controls and debug overlay |
 | `editor` | The editor, which also creates and exports projects |

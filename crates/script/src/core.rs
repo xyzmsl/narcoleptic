@@ -123,12 +123,6 @@ ops! {
     Print "print",
 }
 
-impl Op {
-    pub fn find(name: &str) -> Option<Self> {
-        Self::ALL.iter().copied().find(|op| op.name() == name)
-    }
-}
-
 pub struct Arguments(IntoIter<Var>);
 
 impl Arguments {

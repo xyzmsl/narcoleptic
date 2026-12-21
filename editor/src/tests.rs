@@ -14,13 +14,14 @@ use narcoleptic_runtime::{
     run_ticks,
 };
 use narcoleptic_scene::{CameraView, Parent, Transform, spawn_scene, write_scene};
+use narcoleptic_script::Language;
 use player::{Line, Solo};
 use server::{GameServer, registry};
 
 use crate::{
     Editor, Shell,
     document::{Document, Id},
-    projects::{Choices, Start, TYPES_FILE, create},
+    projects::{Choices, Start, create},
     stage::Stage,
     templates::{self, Template},
     viewport::SYMBOLS,
@@ -657,14 +658,14 @@ fn temporary(name: &str) -> PathBuf {
     folder
 }
 
-#[test]
-fn every_start_is_a_game_that_runs() {
-    let folder = temporary("starts");
+fn starts_run(language: Language) {
+    let folder = temporary(&format!("starts-{}", language.ending()));
     for (start, name, _) in Start::ALL {
         let choices = Choices {
             folder: folder.join(name),
             name: name.into(),
             start,
+            language,
             view: CameraView::FirstPerson,
             players: 3,
             gravity: 5.0,
@@ -673,6 +674,7 @@ fn every_start_is_a_game_that_runs() {
         assert!(create(&choices).is_err(), "it would replace a project");
         let opened = Opened::open(&choices.folder).unwrap();
         assert_eq!(opened.project.name, name);
+        assert_eq!(opened.project.language, language);
         assert_eq!((opened.project.players, opened.project.gravity), (3, 5.0));
         let text = fs::read_to_string(&opened.scene).unwrap();
         let document = Document::read(registry(), &text).unwrap();
@@ -680,13 +682,15 @@ fn every_start_is_a_game_that_runs() {
 
         let assets = Rc::new(Assets::new(&opened.folder));
         let files = assets.files().unwrap();
-        for used in text.split('"').filter(|part| part.contains(".luau")) {
+        for used in text.split('"').filter(|part| part.starts_with("scripts/")) {
+            assert_eq!(Language::of(used), Some(language));
             assert!(files.iter().any(|file| file == used), "{used}");
         }
         let sounds = &opened.project.sounds;
         for sound in [&sounds.step, &sounds.jump, &sounds.land, &sounds.impact] {
             assert!(files.contains(sound), "{sound}");
         }
+        server::build_scripts(&opened.folder).unwrap();
         let server = GameServer::open(&opened.scene, assets.clone(), &opened.project).unwrap();
         let controls = player::load_controls(&assets).unwrap();
         let mut game = player::play_alone(
@@ -716,6 +720,36 @@ fn every_start_is_a_game_that_runs() {
 }
 
 #[test]
+fn every_start_runs_in_luau() {
+    starts_run(Language::Luau);
+}
+
+#[test]
+fn every_start_runs_in_python() {
+    starts_run(Language::Python);
+}
+
+#[test]
+fn every_start_runs_in_javascript() {
+    starts_run(Language::JavaScript);
+}
+
+#[test]
+fn every_start_runs_in_typescript() {
+    starts_run(Language::TypeScript);
+}
+
+#[test]
+fn every_start_runs_in_rust() {
+    starts_run(Language::Rust);
+}
+
+#[test]
+fn every_start_runs_in_cpp() {
+    starts_run(Language::Cpp);
+}
+
+#[test]
 fn a_project_can_be_created_changed_and_closed() {
     let folder = temporary("shell");
     let shell = || Shell::new(folder.join("editor.ron"), folder.join("projects"));
@@ -726,12 +760,14 @@ fn a_project_can_be_created_changed_and_closed() {
     window.press(Modifiers::COMMAND, Key::A);
     window.text("Coin: hunt");
     window.click("Small game");
+    window.click("Python");
     window.click("Moon");
     window.click("Create");
     let project = folder.join("projects/Coin_ hunt");
     let text = fs::read_to_string(project.join("project.ron")).unwrap();
     assert!(text.contains("Coin: hunt") && text.contains("gravity: 1.62"));
-    assert!(project.join(TYPES_FILE).exists());
+    assert!(text.contains("language: Python") && project.join("scripts/coin.py").exists());
+    assert!(project.join(".narcoleptic/python/narcoleptic.pyi").exists());
     window.frame(vec![]);
     assert_eq!(
         window.world.len(),
@@ -855,6 +891,7 @@ fn coins_in_the_small_game_can_be_collected() {
         folder: folder.join("game"),
         name: "Coins".into(),
         start: Start::Coins,
+        language: Language::Luau,
         view: CameraView::FirstPerson,
         players: 1,
         gravity: 9.81,
@@ -1060,19 +1097,20 @@ impl Bot {
     }
 }
 
-#[test]
-fn the_adventure_can_be_won_with_lag() {
-    let folder = temporary("adventure");
+fn adventure_can_be_won(language: Language) {
+    let folder = temporary(&format!("adventure-{}", language.ending()));
     let choices = Choices {
         folder: folder.join("game"),
         name: "Adventure".into(),
         start: Start::Adventure,
+        language,
         view: CameraView::FirstPerson,
         players: 4,
         gravity: 9.81,
     };
     create(&choices).unwrap();
     let opened = Opened::open(&choices.folder).unwrap();
+    server::build_scripts(&opened.folder).unwrap();
     let play = || {
         let assets = Rc::new(Assets::new(&opened.folder));
         let server = GameServer::open(&opened.scene, assets.clone(), &opened.project).unwrap();
@@ -1197,5 +1235,101 @@ fn the_adventure_can_be_won_with_lag() {
     assert!(panels.contains("You made it, with"), "{panels}");
     assert!(!panels.contains("Continue"), "the save is used up");
     drop(bot);
+    fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn the_adventure_can_be_won_with_lag_in_luau() {
+    adventure_can_be_won(Language::Luau);
+}
+
+#[test]
+fn the_adventure_can_be_won_with_lag_in_python() {
+    adventure_can_be_won(Language::Python);
+}
+
+#[test]
+fn the_adventure_can_be_won_with_lag_in_javascript() {
+    adventure_can_be_won(Language::JavaScript);
+}
+
+#[test]
+fn the_adventure_can_be_won_with_lag_in_typescript() {
+    adventure_can_be_won(Language::TypeScript);
+}
+
+#[test]
+fn the_adventure_can_be_won_with_lag_in_rust() {
+    adventure_can_be_won(Language::Rust);
+}
+
+#[test]
+fn the_adventure_can_be_won_with_lag_in_cpp() {
+    adventure_can_be_won(Language::Cpp);
+}
+
+fn wait_for<G: Game>(window: &mut Window<G>, text: &str) {
+    let start = std::time::Instant::now();
+    while !window.shows(text) {
+        assert!(start.elapsed().as_secs() < 60, "{:?}", window.texts);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        window.frame(vec![]);
+    }
+}
+
+#[test]
+fn compiled_scripts_are_built_when_playing_and_mix_with_others() {
+    let folder = temporary("mixed");
+    let choices = Choices {
+        folder: folder.join("game"),
+        name: "Mixed".into(),
+        start: Start::Coins,
+        language: Language::Rust,
+        view: CameraView::FirstPerson,
+        players: 1,
+        gravity: 9.81,
+    };
+    create(&choices).unwrap();
+    let game = &choices.folder;
+    let scene = game.join("main.scene.ron");
+    let text = fs::read_to_string(&scene).unwrap();
+    let text = text
+        .replace("(-4.0, 0.8, 9.0)", "(0.0, 0.8, 14.0)")
+        .replace("score.client.rs", "score.client.py")
+        .replace("platform.rs", "platform.cpp");
+    fs::write(&scene, text).unwrap();
+    for (script, ending) in [
+        (&crate::starts::COINS[2], "py"),
+        (&crate::starts::COINS[1], "cpp"),
+    ] {
+        let file = format!("scripts/{}.{ending}", script.name);
+        let language = Language::of(&file).unwrap();
+        fs::write(game.join(&file), script.text(language)).unwrap();
+        fs::remove_file(game.join(format!("scripts/{}.rs", script.name))).unwrap();
+    }
+    let coin = game.join("scripts/coin.rs");
+    let good = fs::read_to_string(&coin).unwrap();
+    fs::write(&coin, good.replace("me.destroy()", "me.destry()")).unwrap();
+
+    let mut window = Window::around(Editor::open(game).unwrap(), folder.join("unused"));
+    window.press(Modifiers::NONE, Key::F5);
+    wait_for(&mut window, "⚠ scripts/coin.rs:");
+    assert!(!window.editor.is_playing());
+    fs::write(&coin, &good).unwrap();
+    window.press(Modifiers::NONE, Key::F5);
+    wait_for(&mut window, "Coins: 1, 7 left");
+    assert!(window.editor.is_playing() && !window.shows("⚠"));
+
+    let more = good.replace("+ 1.0", "+ 5.0");
+    fs::write(&coin, good.replace("+ 1.0", "+ wrong")).unwrap();
+    wait_for(&mut window, "⚠ scripts/coin.rs:");
+    assert!(window.editor.is_playing());
+    fs::write(&coin, more).unwrap();
+    let start = std::time::Instant::now();
+    while window.shows("⚠") {
+        assert!(start.elapsed().as_secs() < 60);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        window.frame(vec![]);
+    }
     fs::remove_dir_all(&folder).unwrap();
 }

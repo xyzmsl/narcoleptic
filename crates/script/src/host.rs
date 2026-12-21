@@ -225,8 +225,8 @@ impl Host {
         self.world.borrow().contains(entity)
     }
 
-    pub fn from_note(&self, note: &Note) -> Var {
-        Var::from_note(note, &|entity| self.is_there(entity))
+    pub fn var_of(&self, note: &Note) -> Var {
+        Var::var_of(note, &|entity| self.is_there(entity))
     }
 
     pub fn changed(&self) -> BTreeSet<Language> {

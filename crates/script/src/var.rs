@@ -398,7 +398,7 @@ impl Var {
         })
     }
 
-    pub fn from_note(note: &Note, is_there: &impl Fn(Entity) -> bool) -> Self {
+    pub fn var_of(note: &Note, is_there: &impl Fn(Entity) -> bool) -> Self {
         match note {
             Note::Nil => Self::Nil,
             Note::Bool(value) => Self::Bool(*value),
@@ -416,13 +416,13 @@ impl Var {
             Note::List(items) => Self::List(
                 items
                     .iter()
-                    .map(|item| Self::from_note(item, is_there))
+                    .map(|item| Self::var_of(item, is_there))
                     .collect(),
             ),
             Note::Table(items) => Self::Table(
                 items
                     .iter()
-                    .map(|(name, item)| (name.clone(), Self::from_note(item, is_there)))
+                    .map(|(name, item)| (name.clone(), Self::var_of(item, is_there)))
                     .collect(),
             ),
         }
@@ -590,7 +590,10 @@ mod tests {
         let mut deep = [6, 1, 0, 0, 0].repeat(3000);
         deep.push(0);
         assert_eq!(Var::read(&mut &deep[..], DEEPEST), None);
-        assert_eq!(Var::read(&mut &[6, 255, 255, 255, 255, 0][..], DEEPEST), None);
+        assert_eq!(
+            Var::read(&mut &[6, 255, 255, 255, 255, 0][..], DEEPEST),
+            None
+        );
         assert_eq!(Var::read(&mut &[77][..], DEEPEST), None);
     }
 }

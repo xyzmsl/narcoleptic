@@ -5,7 +5,7 @@ use std::{
 
 use narcoleptic_assets::{Assets, SHAPES};
 use narcoleptic_runtime::egui::{self, Ui};
-use narcoleptic_script::Side;
+use narcoleptic_script::{Language, Side, is_script};
 
 const REFRESH: Duration = Duration::from_secs(1);
 
@@ -79,7 +79,11 @@ impl Files {
         };
         self.models = with(&[".glb", ".gltf"]);
         self.sounds = with(&[".wav", ".ogg"]);
-        self.scripts = with(&[".luau"]);
+        self.scripts = files
+            .iter()
+            .filter(|file| is_script(file))
+            .cloned()
+            .collect();
         self.scenes = with(&[".scene.ron"]);
         self.scenes.retain(|scene| !scene.contains('/'));
         self.models.insert(0, SHAPES.to_owned());
@@ -171,15 +175,15 @@ pub fn scene_file(name: &str) -> Option<String> {
     named(name, ".scene.ron")
 }
 
-pub fn script_file(name: &str, side: Side) -> Option<String> {
-    let name = name.trim().trim_end_matches(".luau");
-    let name = name.trim_end_matches(".client").trim_end_matches(".move");
-    let ending = match side {
-        Side::Server => ".luau",
-        Side::Client => ".client.luau",
-        Side::Movement => ".move.luau",
+pub fn script_file(name: &str, side: Side, language: Language) -> Option<String> {
+    let name = name.trim();
+    let name = match name.rsplit_once('.') {
+        Some((start, _)) if Language::of(name).is_some() => start,
+        _ => name,
     };
-    Some(format!("scripts/{}", named(name, ending)?))
+    let name = name.trim_end_matches(".client").trim_end_matches(".move");
+    let ending = language.file("", side);
+    Some(format!("scripts/{}", named(name, &ending)?))
 }
 
 fn named(name: &str, ending: &str) -> Option<String> {

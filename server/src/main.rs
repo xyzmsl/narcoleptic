@@ -14,7 +14,7 @@ use narcoleptic_assets::Assets;
 use narcoleptic_core::{FixedStep, TICK_RATE};
 use narcoleptic_net::{DEFAULT_PORT, Identity, QuicListener};
 use narcoleptic_project::Opened;
-use server::{GameServer, data_folder, saves_folder};
+use server::{GameServer, build_scripts, data_folder, saves_folder};
 
 const USAGE: &str = "\
 Usage: server [GAME] [options]
@@ -68,6 +68,7 @@ fn main() -> Result<()> {
     } = Opened::open_or_default(args.game.as_deref())?;
     project.players = args.players.unwrap_or(project.players);
     project.check()?;
+    build_scripts(&folder)?;
     let assets = Rc::new(Assets::new(folder));
     let mut game = GameServer::open(&scene, assets.clone(), &project)?;
     game.set_saves(saves_folder(&project));

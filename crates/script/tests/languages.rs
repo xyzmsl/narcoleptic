@@ -14,7 +14,8 @@ use narcoleptic_physics::{
 };
 use narcoleptic_scene::{Data, Datum, Name, Scripts, Transform};
 use narcoleptic_script::{
-    Builder, Kind, Language, Message, Note, ScriptRunner, Side, UiChange, UiEvent, View, program_file,
+    Builder, Kind, Language, Note, ScriptRunner, Side, TYPES_FILE, UiChange, UiEvent, View,
+    program_file, write_editor_files,
 };
 
 const DT: f32 = 1.0 / 60.0;
@@ -107,6 +108,8 @@ fn build(language: Language, folder: &Path) {
     }
     let built = Builder::new(folder, &registry()).build();
     assert_eq!(built.map_err(|error| error.text), Ok(()));
+    let size = fs::metadata(folder.join(program_file(language))).unwrap();
+    println!("{} takes {} KB", language.name(), size.len() / 1024);
 }
 
 fn intent(change: impl FnOnce(&mut PlayerInput)) -> PlayerIntent {
@@ -292,4 +295,416 @@ fn rust_can_do_everything() {
 #[test]
 fn cpp_can_do_everything() {
     compiled_works(Language::Cpp);
+}
+
+fn wrapped(language: Language, code: &str) -> String {
+    match language {
+        Language::Luau => format!("local t = {{}}\nfunction t:tick(dt)\n{code}\nend\nreturn t\n"),
+        Language::Python => {
+            format!("from narcoleptic import *\nclass A(Script):\n  def tick(self, dt):\n{code}\n")
+        }
+        Language::JavaScript | Language::TypeScript => {
+            format!("\n\nexport default class A extends Script {{ tick(dt) {{\n{code}\n}} }}\n")
+        }
+        Language::Rust => format!(
+            "use narcoleptic::*;\n#[derive(Default)] pub struct A {{ n: f32 }} impl Script for A \
+             {{\nfn tick(&mut self, me: Entity, dt: f32) {{\n{code}\n}} }}\n"
+        ),
+        Language::Cpp => format!(
+            "#include <narcoleptic.hpp>\nstruct A : Script {{ float n = 0; void tick(float dt) \
+             override {{\n\n{code}\n}} }};\nSCRIPT(A)\n"
+        ),
+    }
+}
+
+fn compile(sim: &Sim) -> Result<(), String> {
+    let built = Builder::new(&sim.folder, &registry()).build();
+    built.map_err(|error| error.text)
+}
+
+struct Codes {
+    language: Language,
+    unknown_component: &'static str,
+    wrong_value: (&'static str, &'static str),
+    gone: &'static str,
+    own_mistake: (&'static str, &'static str),
+    endless: &'static str,
+    greedy: &'static str,
+    deep: &'static str,
+    count: &'static str,
+}
+
+const CODES: [Codes; 5] = [
+    Codes {
+        language: Language::Python,
+        unknown_component: "    self.entity.Transfrom = {}",
+        wrong_value: (
+            "    self.entity.Transform.translation = 1",
+            "expected a vector, found number",
+        ),
+        gone: "    e = world.spawn(); e.destroy(); e.Name = 'x'",
+        own_mistake: ("    self.nothing.field", "AttributeError"),
+        endless: "    while True: pass",
+        greedy: "",
+        deep: "    (lambda f: f(f))(lambda f: f(f) + 1)",
+        count: "    self.entity.Data.n = (self.entity.Data.n or 0) + 1",
+    },
+    Codes {
+        language: Language::JavaScript,
+        unknown_component: "this.entity.Transfrom = {}",
+        wrong_value: (
+            "this.entity.Transform.translation = 1",
+            "expected a vector, found number",
+        ),
+        gone: "const e = world.spawn({}); e.destroy(); e.Name = 'x'",
+        own_mistake: ("this.nothing.field", "undefined"),
+        endless: "while (true) {}",
+        greedy: "const a = []; while (true) a.push('x'.repeat(100000) + a.length)",
+        deep: "const f = () => f() + 1; f()",
+        count: "this.entity.Data.n = (this.entity.Data.n ?? 0) + 1",
+    },
+    Codes {
+        language: Language::TypeScript,
+        unknown_component: "(this.entity as any).Transfrom = {}",
+        wrong_value: (
+            "(this.entity.Transform as any).translation = 1",
+            "expected a vector, found number",
+        ),
+        gone: "const e: Entity = world.spawn({}); e.destroy(); e.Name = 'x'",
+        own_mistake: ("(this as any).nothing.field", "undefined"),
+        endless: "while (true) {}",
+        greedy: "const a: string[] = []; while (true) a.push('x'.repeat(100000) + a.length)",
+        deep: "const f = (): number => f() + 1; f()",
+        count: "this.entity.Data.n = (this.entity.Data.n ?? 0) + 1",
+    },
+    Codes {
+        language: Language::Rust,
+        unknown_component: "world::spawn((Bad,)); let _ = me; } } #[derive(Debug, Clone)] struct \
+                            Bad; impl Convert for Bad { fn to_value(&self) -> Value { \
+                            Value::Bool(true) } fn from_value(_: &Value) -> Option<Self> { None } } \
+                            impl Part for Bad { const NAME: &'static str = \"Transfrom\"; } mod x \
+                            { fn y() {",
+        wrong_value: ("me.set_data(\"x\", f32::NAN)", "is not a usable number"),
+        gone: "let e = world::spawn(()); e.destroy(); e.set(Name::from(\"x\"))",
+        own_mistake: (
+            "let a: Vec<i32> = Vec::new(); print(a[me.to_string().len()])",
+            "index out of bounds",
+        ),
+        endless: "loop { if self.n > dt + 5.0 { break } std::hint::black_box(me); }",
+        greedy: "let mut a = Vec::new(); loop { a.push(vec![1_u8; 100_000]); \
+                 std::hint::black_box(&a); }",
+        deep: "fn f(n: u32) -> u32 { std::hint::black_box(f(n + 1)) + 1 } print(f(me.exists() as \
+               u32))",
+        count: "me.set_data(\"n\", me.data(\"n\").number() + 1.0)",
+    },
+    Codes {
+        language: Language::Cpp,
+        unknown_component: "call(op::ENTITY_SET, {entity, \"Transfrom\", 1});",
+        wrong_value: (
+            "entity.set_data(\"x\", Value::list({1}));",
+            "expected true, false",
+        ),
+        gone: "Entity e = world::spawn(); e.destroy(); e.set(Name{\"x\"});",
+        own_mistake: ("List<int> a; print(a[2]);", "no item 2"),
+        endless: "volatile bool on = true; while (on) {}",
+        greedy: "while (true) new Transform[10000];",
+        deep: "struct F { static int f(volatile int n) { return f(n + 1) + n; } }; print(F::f(1));",
+        count: "entity.set_data(\"n\", entity.data(\"n\").number() + 1);",
+    },
+];
+
+fn problem_of(language: Language, code: &str, programs: &Path) -> String {
+    let mut sim = Sim::new(Side::Server);
+    let file = language.file("a", Side::Server);
+    clear_scripts(&sim);
+    sim.write(&file, &wrapped(language, code));
+    sim.write(
+        "b.luau",
+        "return { tick = function(self) self.entity.Data.n = world.time() end }",
+    );
+    if language.is_compiled() {
+        fs::copy(sim.folder.join(&file), programs.join(&file)).unwrap();
+        let built = Builder::new(programs, &registry()).build();
+        built.unwrap();
+        sim = sim.with_programs(programs);
+    }
+    sim.spawn(&file);
+    let other = sim.spawn("b.luau");
+    sim.tick(3);
+    assert!(sim.data(other, "n").is_some(), "the others run on");
+    sim.scripts.problem().unwrap_or("no problem").to_owned()
+}
+
+fn clear_scripts(sim: &Sim) {
+    for file in fs::read_dir(&sim.folder).unwrap().flatten() {
+        if file.path().is_file() {
+            fs::remove_file(file.path()).unwrap();
+        }
+    }
+}
+
+fn mistakes(codes: &Codes) {
+    let language = codes.language;
+    let place = format!("a.{}:4: ", language.ending());
+    let programs = Sim::empty();
+    for (code, hint) in [
+        (codes.unknown_component, "no component called Transfrom"),
+        codes.wrong_value,
+        (codes.gone, "this entity is gone"),
+        codes.own_mistake,
+        (codes.endless, "this took too long"),
+        (codes.greedy, "memory"),
+        (codes.deep, ""),
+    ] {
+        if code.is_empty() {
+            continue;
+        }
+        let problem = problem_of(language, code, &programs);
+        let slow = hint == "memory" && problem.contains("too long");
+        assert!(problem.contains(hint) || slow, "{code}\n{problem}");
+        let interrupted = code == codes.endless && problem.starts_with(&place.replace('4', "3"));
+        assert!(
+            problem.starts_with(&place) || interrupted,
+            "{code}\n{problem}"
+        );
+        assert!(problem.lines().count() == 1, "{code}\n{problem}");
+    }
+    fs::remove_dir_all(programs).unwrap();
+}
+
+fn changes(codes: &Codes) {
+    let language = codes.language;
+    let mut sim = Sim::new(Side::Server);
+    clear_scripts(&sim);
+    let file = language.file("a", Side::Server);
+    sim.write(&file, &wrapped(language, codes.count));
+    if language.is_compiled() {
+        compile(&sim).unwrap();
+    }
+    let entity = sim.spawn(&file);
+    sim.tick(30);
+    sim.fine();
+    assert_eq!(sim.data(entity, "n"), Some(Datum::Number(30.0)));
+    std::thread::sleep(std::time::Duration::from_millis(20));
+
+    sim.write(&file, &wrapped(language, "    this is not ( a script"));
+    if language.is_compiled() {
+        let problem = compile(&sim).unwrap_err();
+        assert!(
+            problem.contains(&format!("a.{}:4:", language.ending())),
+            "{problem}"
+        );
+        sim.tick(60);
+        sim.fine();
+    } else {
+        sim.tick(60);
+        let problem = sim.scripts.problem().unwrap().to_owned();
+        let place = format!("a.{}:4: ", language.ending());
+        assert!(problem.starts_with(&place), "{problem}");
+    }
+    assert_eq!(sim.data(entity, "n"), Some(Datum::Number(90.0)));
+
+    sim.write(
+        &file,
+        &wrapped(language, &codes.count.replacen("1", "100", 1)),
+    );
+    if language.is_compiled() {
+        compile(&sim).unwrap();
+    }
+    sim.tick(60);
+    sim.fine();
+    let Some(Datum::Number(count)) = sim.data(entity, "n") else {
+        panic!("no count");
+    };
+    assert!(count > 1000.0, "{count}");
+}
+
+#[test]
+fn python_explains_mistakes() {
+    mistakes(&CODES[0]);
+    changes(&CODES[0]);
+}
+
+#[test]
+fn javascript_explains_mistakes() {
+    mistakes(&CODES[1]);
+    changes(&CODES[1]);
+}
+
+#[test]
+fn typescript_explains_mistakes() {
+    mistakes(&CODES[2]);
+    changes(&CODES[2]);
+}
+
+#[test]
+fn rust_explains_mistakes() {
+    mistakes(&CODES[3]);
+    changes(&CODES[3]);
+}
+
+#[test]
+fn cpp_explains_mistakes() {
+    mistakes(&CODES[4]);
+    changes(&CODES[4]);
+}
+
+#[test]
+#[ignore = "only measures"]
+fn speed() {
+    const COUNT: usize = 200;
+    const TICKS: u32 = 120;
+    let luau = Codes {
+        language: Language::Luau,
+        count: "self.entity.Data.n = (self.entity.Data.n or 0) + 1",
+        ..CODES[0]
+    };
+    let work = [
+        "local n = 0 for i = 1, 1000 do n = n + i % 7 end",
+        "    n = 0\n    for i in range(1000): n = n + i % 7",
+        "let n = 0; for (let i = 0; i < 1000; i++) n = n + i % 7;",
+        "let n: number = 0; for (let i = 0; i < 1000; i++) n = n + i % 7;",
+        "let mut n = 0.0; for i in 0..1000 { n += std::hint::black_box(i as f32) % 7.0 } self.n = n",
+        "volatile float s = 0; for (int i = 0; i < 1000; i++) s = s + i % 7;",
+    ];
+    for (codes, work) in std::iter::once(&luau).chain(&CODES).zip(work) {
+        let language = codes.language;
+        let mut times = Vec::new();
+        for code in [codes.count, work] {
+            let mut sim = Sim::new(Side::Server);
+            clear_scripts(&sim);
+            let file = language.file("a", Side::Server);
+            sim.write(&file, &wrapped(language, code));
+            if language.is_compiled() {
+                compile(&sim).unwrap();
+            }
+            for _ in 0..COUNT {
+                sim.spawn(&file);
+            }
+            let start = std::time::Instant::now();
+            sim.tick(1);
+            let first = start.elapsed();
+            let start = std::time::Instant::now();
+            sim.tick(TICKS);
+            sim.fine();
+            let each = start.elapsed().as_secs_f64() * 1e6 / f64::from(TICKS) / COUNT as f64;
+            times.push(format!(
+                "{each:.2} us (first tick {:.0} ms)",
+                first.as_secs_f64() * 1e3
+            ));
+        }
+        println!("{}: {}", language.name(), times.join(", loop of 1000: "));
+    }
+}
+
+#[test]
+fn code_editors_get_help_for_every_language() {
+    let folder = Sim::empty();
+    let all = Language::ALL.into_iter().collect();
+    write_editor_files(&folder, &registry(), &all).unwrap();
+    for file in [
+        TYPES_FILE,
+        ".luaurc",
+        "tsconfig.json",
+        ".narcoleptic/narcoleptic.d.ts",
+        ".narcoleptic/python/narcoleptic.pyi",
+        ".narcoleptic/rust/Cargo.toml",
+        ".narcoleptic/cpp/narcoleptic.hpp",
+        "compile_flags.txt",
+    ] {
+        assert!(folder.join(file).is_file(), "{file}");
+    }
+    if let Some(copy) = std::env::var_os("KEEP_EDITOR_FILES") {
+        fs::rename(&folder, copy).unwrap();
+    } else {
+        fs::remove_dir_all(folder).unwrap();
+    }
+}
+
+#[test]
+fn cpp_classes_need_their_own_names() {
+    let folder = Sim::empty();
+    let code = wrapped(Language::Cpp, "");
+    for file in ["a.cpp", "b.cpp"] {
+        fs::write(folder.join(file), &code).unwrap();
+    }
+    let built = Builder::new(&folder, &registry()).build().unwrap_err();
+    assert_eq!(
+        built.text,
+        "two C++ scripts have a class called A. Rename one of them"
+    );
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn scripts_cannot_reach_files_or_other_programs() {
+    for (language, code, hint) in [
+        (Language::Python, "    import os", "there is no module os"),
+        (
+            Language::Python,
+            "    import socket",
+            "there is no module socket",
+        ),
+        (Language::Python, "    open('b.luau')", "open"),
+        (Language::Python, "    eval('1')", "eval"),
+        (Language::JavaScript, "require('fs')", "require"),
+        (Language::JavaScript, "eval('1')", "eval"),
+        (Language::JavaScript, "process.exit()", "process"),
+        (
+            Language::Rust,
+            "std::fs::read(\"b.luau\").unwrap(); let _ = (me, dt);",
+            "not supported",
+        ),
+    ] {
+        let programs = Sim::empty();
+        let problem = problem_of(language, code, &programs);
+        fs::remove_dir_all(programs).unwrap();
+        assert!(
+            problem != "no problem" && problem.contains(hint),
+            "{code}: {problem}"
+        );
+    }
+}
+
+#[test]
+fn examples_in_the_guide_work() {
+    let guide = include_str!("../../../docs/languages.md");
+    let programs = Sim::empty();
+    let mut count = 0;
+    for (fence, language) in [
+        ("```python\n", Language::Python),
+        ("```ts\n", Language::TypeScript),
+        ("```rust\n", Language::Rust),
+        ("```cpp\n", Language::Cpp),
+    ] {
+        for rest in guide.split(fence).skip(1) {
+            count += 1;
+            let text = rest.split("```").next().unwrap();
+            let file = language.file("lamp", Side::Server);
+            let mut sim = Sim::new(Side::Server);
+            clear_scripts(&sim);
+            sim.write(&file, text);
+            if language.is_compiled() {
+                fs::write(programs.join(&file), text).unwrap();
+                Builder::new(&programs, &registry()).build().unwrap();
+                sim = sim.with_programs(&programs);
+            }
+            let lamp = sim.spawn(&file);
+            let player = sim.world.spawn((Transform::default(), Data::default()));
+            sim.world
+                .insert(lamp, narcoleptic_scene::PointLight::default());
+            sim.tick(1);
+            for lit in [false, true] {
+                sim.scripts.used(&mut sim.world, lamp, player);
+                sim.fine();
+                let light = sim.world.get::<narcoleptic_scene::PointLight>(lamp);
+                assert_eq!(light.is_some(), lit, "{}", language.name());
+            }
+            assert_eq!(sim.data(player, "coins"), Some(Datum::Number(2.0)));
+            let place = sim.world.get::<Transform>(lamp).unwrap().translation;
+            assert!((place.y - 0.2).abs() < 1e-5);
+        }
+    }
+    assert_eq!(count, 4);
+    fs::remove_dir_all(programs).unwrap();
 }

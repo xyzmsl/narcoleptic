@@ -3,5 +3,8 @@
     "luau-lsp.platform.type": "standard",
     "luau-lsp.types.definitionFiles": {
         "@narcoleptic": ".narcoleptic/types.d.luau"
-    }
+    },
+    "python.analysis.extraPaths": [".narcoleptic/python"],
+    "rust-analyzer.linkedProjects": [".narcoleptic/rust/Cargo.toml"],
+    "rust-analyzer.cargo.target": "wasm32-unknown-unknown"
 }

@@ -111,6 +111,17 @@ Sizes are relative: S, M, L. A phase is finished when its "Done when" line is tr
 - [x] Saved games, with versions so that old ones keep working
 - [x] Play with several players from the editor
 
+## Phase 8b: More languages (M)
+
+**Done when:** the same adventure can be created, played and won in every language.
+
+- [x] Python, JavaScript, TypeScript, Rust and C++ beside Luau, mixed as you like
+- [x] A language for new projects, and every start in all of them
+- [x] Build Rust and C++ scripts from the editor, and put them into exported games
+- [x] Descriptions for code editors in every language
+- [ ] Try the descriptions in a code editor with every language
+- [ ] Build Rust and C++ scripts on a real Windows PC
+
 ## Phase 9: Characters and effects (L)
 
 **Done when:** a small co-op mission with animated enemies that find their way to the players is fun to play.

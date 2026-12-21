@@ -266,6 +266,15 @@ impl Value {
         Self::Table(items.map(|(name, value)| (name.into(), value)).collect())
     }
 
+    pub fn set(&mut self, name: &str, value: impl Into<Value>) {
+        if !matches!(self, Self::Table(_)) {
+            *self = Self::Table(BTreeMap::new());
+        }
+        if let Self::Table(items) = self {
+            items.insert(name.to_owned(), value.into());
+        }
+    }
+
     pub fn is_nothing(&self) -> bool {
         *self == Self::Nothing
     }

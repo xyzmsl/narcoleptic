@@ -83,6 +83,4 @@ pub trait Runtime {
     }
 
     fn keep_functions(&mut self, _used: &BTreeSet<u32>) {}
-
-    fn clean(&mut self) {}
 }

@@ -231,7 +231,7 @@ impl ScriptRunner {
             if keys.is_empty() {
                 return;
             }
-            let data = scripts.host.from_note(&message.data);
+            let data = scripts.host.var_of(&message.data);
             let player = Var::from(message.player.unwrap_or(Entity::NONE));
             for key in keys {
                 let arguments = vec![message.name.clone().into(), data.clone(), player.clone()];
@@ -289,7 +289,9 @@ impl ScriptRunner {
                 return;
             }
             *scripts.host.running.borrow_mut() = owner.clone();
-            let result = scripts.runtime(language).and_then(|r| r.answer(&call, value));
+            let result = scripts
+                .runtime(language)
+                .and_then(|r| r.answer(&call, value));
             *scripts.host.running.borrow_mut() = None;
             if let Err(error) = result {
                 scripts.report("ui", &error);
@@ -563,9 +565,7 @@ impl ScriptRunner {
     }
 
     fn load(&mut self, file: &str) -> Option<Events> {
-        let loaded = self
-            .runtime_of(file)
-            .and_then(|runtime| runtime.load(file));
+        let loaded = self.runtime_of(file).and_then(|runtime| runtime.load(file));
         loaded
             .inspect_err(|error| self.report("loading", error))
             .ok()

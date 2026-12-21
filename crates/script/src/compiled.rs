@@ -214,9 +214,7 @@ impl Compiled {
             });
             for class in found.as_ref().and_then(|it| it.list().ok()).unwrap_or(&[]) {
                 if let Ok([Var::Text(file), Var::Number(events)]) = class.list() {
-                    program
-                        .classes
-                        .insert(file.clone(), Events(*events as u32));
+                    program.classes.insert(file.clone(), Events(*events as u32));
                 }
             }
             Ok(())
@@ -230,11 +228,12 @@ impl Compiled {
         run: impl FnOnce(&mut Program) -> wasmtime::Result<T>,
     ) -> Result<T> {
         program.store.data_mut().failed = None;
-        let (result, late) = self.watchdog.watch(|| run(program));
+        let (result, _) = self.watchdog.watch(|| run(program));
         result.map_err(|error| {
             if let Some((stack, start)) = &program.stack {
                 let _ = stack.set(&mut program.store, *start);
             }
+            let late = matches!(error.downcast_ref(), Some(Trap::Interrupt));
             let full = program.memory.data_size(&program.store) > FULL;
             let said = program.store.data_mut().failed.take();
             let mut problem = explain(self.language, &error, said, late, full);
@@ -269,6 +268,13 @@ fn export<A: wasmtime::WasmParams, R: wasmtime::WasmResults>(
     found.map_err(|_| problem("this program was built for another version of the engine"))
 }
 
+fn own_file(file: &str) -> Option<&str> {
+    let file = file.trim_start_matches("./");
+    let file = file.strip_prefix(".narcoleptic/rust/").unwrap_or(file);
+    let kit = file.starts_with(['/', '.']) || file.starts_with("narcoleptic/") || file == "lib.rs";
+    (!kit).then_some(file)
+}
+
 fn explain(
     language: Language,
     error: &wasmtime::Error,
@@ -288,9 +294,8 @@ fn explain(
     if let Some(trace) = error.downcast_ref::<WasmBacktrace>() {
         let symbols = trace.frames().iter().flat_map(|frame| frame.symbols());
         let found = symbols.into_iter().find_map(|symbol| {
-            let file = symbol.file()?.trim_start_matches("./");
-            let own = file.ends_with(&ending) && !file.starts_with('/');
-            own.then(|| format!("{file}:{}: ", symbol.line().unwrap_or(0)))
+            let file = own_file(symbol.file()?).filter(|file| file.ends_with(&ending))?;
+            Some(format!("{file}:{}: ", symbol.line().unwrap_or(0)))
         });
         place = found.unwrap_or_default();
     }

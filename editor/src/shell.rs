@@ -13,6 +13,7 @@ use narcoleptic_runtime::{
     egui::{self, RichText, Ui},
 };
 use narcoleptic_scene::CameraView;
+use narcoleptic_script::Language;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -67,6 +68,7 @@ struct NewProject {
     name: String,
     parent: String,
     start: Start,
+    language: Language,
     view: CameraView,
     players: u32,
     gravity: f32,
@@ -207,6 +209,7 @@ impl Shell {
                         name: "My game".into(),
                         parent: self.projects.display().to_string(),
                         start: Start::Basic,
+                        language: Language::Luau,
                         view: CameraView::FirstPerson,
                         players: 4,
                         gravity: Project::default().gravity,
@@ -277,6 +280,17 @@ impl Shell {
                     }
                 });
                 ui.end_row();
+                ui.label("Language");
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        for language in Language::ALL {
+                            ui.selectable_value(&mut new.language, language, language.name());
+                        }
+                    });
+                    ui.weak(new.language.about());
+                    ui.weak("Every script can have its own language, so you can mix them.");
+                });
+                ui.end_row();
                 let hint = "Where players see the game from";
                 row(ui, "Camera", hint, |ui| {
                     ui.add_enabled_ui(new.start.has_a_choice_of_view(), |ui| {
@@ -309,6 +323,7 @@ impl Shell {
                         folder: folder.clone(),
                         name: new.name.clone(),
                         start: new.start,
+                        language: new.language,
                         view: new.view,
                         players: new.players,
                         gravity: new.gravity,

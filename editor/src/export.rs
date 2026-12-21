@@ -6,13 +6,14 @@ use std::{
     process::{Command, Stdio},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use narcoleptic_assets::Assets;
 use narcoleptic_project::{GAME_FOLDER, PROJECT_FILE, Project};
+use narcoleptic_script::{Builder, Language, is_script, program_file};
 
 const PROGRAMS_FOLDER: &str = "programs";
 const COOKED: &str = ".cooked";
-const COPIED: [&str; 7] = [".ron", ".luau", ".wav", ".ogg", ".png", ".jpg", ".jpeg"];
+const COPIED: [&str; 6] = [".ron", ".wav", ".ogg", ".png", ".jpg", ".jpeg"];
 const LICENSES: &str = include_str!("../licenses.txt");
 const KEPT_LINES: usize = 12;
 
@@ -83,6 +84,11 @@ pub fn export(order: &Order, say: &dyn Fn(String)) -> Result<Vec<PathBuf>> {
     say("Preparing the models".into());
     let count = Assets::new(&order.project).cook_all()?;
     log::info!("{count} models are ready");
+    let builder = Builder::new(&order.project, &server::registry());
+    if !builder.is_ready() {
+        say("Building the scripts".into());
+        builder.build().map_err(|error| anyhow!("{error}"))?;
+    }
     let name = file_name(&project.name);
     let mut folders = Vec::new();
     for &system in &order.systems {
@@ -131,11 +137,21 @@ pub fn file_name(name: &str) -> String {
     }
 }
 
+fn is_needed(file: &str) -> bool {
+    let interpreted = Language::of(file).is_some_and(|language| !language.is_compiled());
+    interpreted && is_script(file) || COPIED.iter().any(|ending| file.ends_with(ending))
+}
+
 fn copy_game(project: &Path, game: &Path) -> Result<()> {
     let files = Assets::new(project).files()?.into_iter();
-    let mut files: Vec<String> = files
-        .filter(|file| COPIED.iter().any(|ending| file.ends_with(ending)))
-        .collect();
+    let mut files: Vec<String> = files.filter(|file| is_needed(file)).collect();
+    files.extend(
+        Language::ALL
+            .into_iter()
+            .filter(|language| language.is_compiled())
+            .map(|language| program_file(language).to_owned())
+            .filter(|file| project.join(file).is_file()),
+    );
     let cooked = project.join(COOKED);
     if cooked.is_dir() {
         let models = Assets::new(project).files()?;

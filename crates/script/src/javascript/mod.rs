@@ -172,12 +172,7 @@ fn from_js<'js>(
     })
 }
 
-fn to_js<'js>(
-    ctx: &Ctx<'js>,
-    hooks: &Object<'js>,
-    var: &Var,
-    fixed: bool,
-) -> JsResult<Value<'js>> {
+fn to_js<'js>(ctx: &Ctx<'js>, hooks: &Object<'js>, var: &Var, fixed: bool) -> JsResult<Value<'js>> {
     let make = |name| hooks.get::<_, Function>(name);
     let freeze = |object: &Object<'js>| -> JsResult<()> {
         if fixed {
@@ -193,11 +188,9 @@ fn to_js<'js>(
         Var::Bool(value) => Value::new_bool(ctx.clone(), *value),
         Var::Number(value) => Value::new_number(ctx.clone(), *value),
         Var::Text(text) => rquickjs::String::from_str(ctx.clone(), text)?.into_value(),
-        Var::Vector(value) => make("vector")?.call((
-            f64::from(value.x),
-            f64::from(value.y),
-            f64::from(value.z),
-        ))?,
+        Var::Vector(value) => {
+            make("vector")?.call((f64::from(value.x), f64::from(value.y), f64::from(value.z)))?
+        }
         Var::Rotation(value) => {
             let [x, y, z, w] = value.to_array().map(f64::from);
             make("rotation")?.call((x, y, z, w))?
@@ -253,7 +246,13 @@ impl Resolver for Files {
             .map(|ending| format!("{file}{ending}"))
             .find(|file| {
                 let script = file.ends_with(".js") || file.ends_with(".ts");
-                script && self.0.host.assets.path(file).is_ok_and(|path| path.is_file())
+                script
+                    && self
+                        .0
+                        .host
+                        .assets
+                        .path(file)
+                        .is_ok_and(|path| path.is_file())
             })
             .map(|file| self.0.versioned(&file))
             .ok_or_else(|| Exception::throw_message(ctx, &format!("there is no script {name}")))
@@ -313,9 +312,8 @@ impl JavaScript {
                 options.filename = Some(PRELUDE_NAME.to_owned());
                 let prelude: Function = ctx.eval_with_options(PRELUDE, options)?;
                 let caller = state.clone();
-                let call = any_context(move |ctx, op, arguments| {
-                    caller.call(&ctx, op, arguments.0)
-                });
+                let call =
+                    any_context(move |ctx, op, arguments| caller.call(&ctx, op, arguments.0));
                 let call = Function::new(ctx.clone(), call)?;
                 let names: Vec<&str> = Op::ALL.iter().map(|op| op.name()).collect();
                 let hooks: Object = prelude.call((call, names, side))?;
@@ -420,9 +418,7 @@ impl Runtime for JavaScript {
     fn create(&mut self, id: u32, file: &str, entity: Entity) -> Result<()> {
         self.run(|ctx, hooks| {
             let entity = self.entity(ctx, hooks, entity)?;
-            hooks
-                .get::<_, Function>("create")?
-                .call((id, file, entity))
+            hooks.get::<_, Function>("create")?.call((id, file, entity))
         })
     }
 

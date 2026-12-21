@@ -11,6 +11,7 @@ mod pick;
 mod projects;
 mod shell;
 mod stage;
+mod starts;
 mod templates;
 mod tree;
 mod view;

@@ -36,7 +36,11 @@ fn is_simple(variants: &[Variant]) -> bool {
     variants.iter().all(|variant| variant.payload.is_none())
 }
 
-fn describe(shape: &'static Shape, known: &mut BTreeSet<&'static str>, text: &mut String) -> String {
+fn describe(
+    shape: &'static Shape,
+    known: &mut BTreeSet<&'static str>,
+    text: &mut String,
+) -> String {
     match shape {
         Shape::Bool => "bool".into(),
         Shape::Int { .. } => "long long".into(),
@@ -90,7 +94,11 @@ fn declare(
             }
             text.push_str("\n    Value write() const {\n        Value table = Value::table();\n");
             for field in *fields {
-                let _ = writeln!(text, "        table.set(\"{0}\", to_value({0}));", field.name);
+                let _ = writeln!(
+                    text,
+                    "        table.set(\"{0}\", to_value({0}));",
+                    field.name
+                );
             }
             text.push_str("        return table;\n    }\n    void read(const Value &from) {\n");
             for field in *fields {
@@ -132,7 +140,9 @@ inline void from_value(const Value &value, {name} &out) {{
             for (variant, payload) in variants.iter().zip(&payloads) {
                 let variant = variant.name;
                 let line = match payload {
-                    None => format!("static {name} {variant}() {{ return {{Value(\"{variant}\")}}; }}"),
+                    None => {
+                        format!("static {name} {variant}() {{ return {{Value(\"{variant}\")}}; }}")
+                    }
                     Some(inner) => format!(
                         "static {name} {variant}({inner} inner) {{\n        return \
                          {{Value::table({{{{\"{variant}\", to_value(inner)}}}})}};\n    }}"
@@ -156,7 +166,10 @@ inline void from_value(const Value &value, {name} &out) {{
 
 fn literal(value: &Value, shape: &Shape) -> Option<String> {
     let numbers = |numbers: &[f32]| {
-        let numbers: Vec<String> = numbers.iter().map(|number| format!("{number:?}f")).collect();
+        let numbers: Vec<String> = numbers
+            .iter()
+            .map(|number| format!("{number:?}f"))
+            .collect();
         numbers.join(", ")
     };
     Some(match (value, shape) {

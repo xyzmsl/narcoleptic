@@ -57,7 +57,7 @@ pub fn read(host: &Host, name: &str) -> Result<Var> {
     });
     Ok(match found {
         Some(Save { version, data }) => {
-            let data = Var::from_note(&data, &|_| false);
+            let data = Var::var_of(&data, &|_| false);
             Var::List(vec![data, f64::from(version).into()])
         }
         None => Var::Nil,

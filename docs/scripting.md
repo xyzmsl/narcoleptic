@@ -1,6 +1,8 @@
 # Scripting
 
-Scripts are written in [Luau](https://luau.org) and live in the project's `scripts` folder. Create them in the [editor](editor.md), under **Files** or in the properties of an object. An entity runs the scripts in its `Scripts` component:
+Scripts can be written in Luau, Python, JavaScript, TypeScript, Rust and C++. They can all do the same. The examples here use [Luau](https://luau.org), and [Script languages](languages.md) shows what is different in the others.
+
+Scripts live in the project's `scripts` folder. Create them in the [editor](editor.md), under **Files** or in the properties of an object. An entity runs the scripts in its `Scripts` component:
 
 ```ron
 "Scripts": ["scripts/lamp.luau", "scripts/lamp.client.luau"],
@@ -355,7 +357,7 @@ It disappears together with the script that showed it.
 `game.load("temple.scene.ron")` on the server takes everyone to another scene. Everything in the old one is gone, except for:
 
 - `Data` of the players' characters
-- `game.memory`, a table on the server for anything else. It lasts until the game is closed
+- `game.memory`, a table on the server for anything else, shared by the scripts of all languages. It lasts until the game is closed
 
 ## Saved games
 

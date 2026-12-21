@@ -48,7 +48,9 @@ pub fn strip(file: &str, text: String) -> Result<String, Problem> {
         deprecated_ts_module_as_error: None,
         source_map: false,
     };
-    let result = GLOBALS.set(&Default::default(), || operate(&map, &handler, text, options));
+    let result = GLOBALS.set(&Default::default(), || {
+        operate(&map, &handler, text, options)
+    });
     result.map(|output| output.code).map_err(|error| {
         let found = mistakes.found.lock().ok().and_then(|found| found.clone());
         problem(found.unwrap_or_else(|| format!("{file}: {}", error.message)))

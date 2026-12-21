@@ -211,6 +211,9 @@ public:
             if (begin()[i] != other.begin()[i]) return false;
         return true;
     }
+    bool starts_with(const String &part) const {
+        return part.size() <= size() && String(begin(), part.size()) == part;
+    }
     bool contains(const String &part) const {
         for (size_t i = 0; i + part.size() <= size(); i++)
             if (String(begin() + i, part.size()) == part) return true;
@@ -1022,4 +1025,5 @@ int add(const char *file) {
 using namespace narcoleptic;
 
 #define SCRIPT(Class) \
+    [[maybe_unused]] void nl_only_one(Class *) {} \
     [[maybe_unused]] static const int nl_added = ::narcoleptic::add<Class>(NARCOLEPTIC_FILE);

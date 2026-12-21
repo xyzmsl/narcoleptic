@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -12,20 +13,14 @@ use narcoleptic_scene::{
     Camera, CameraView, Data, Datum, Environment, MeshRenderer, PlayerCamera, SavedEntity,
     SavedScene, Scripts, Sun, Transform, Usable, write_scene,
 };
-use narcoleptic_script::{Side, definitions};
+use narcoleptic_script::{Language, write_editor_files};
 use player::DEFAULT_CONTROLS;
 use server::{Spin, registry};
 
-use crate::templates::{Parts, Template, new_scene};
-
-pub const TYPES_FILE: &str = ".narcoleptic/types.d.luau";
-
-pub fn starting_script(file: &str) -> &'static str {
-    match Side::of(file) {
-        Side::Movement => include_str!("../starts/common/script.move.luau"),
-        _ => include_str!("../starts/common/script.luau"),
-    }
-}
+use crate::{
+    starts::{ADVENTURE, COINS, StartScript},
+    templates::{Parts, Template, new_scene},
+};
 
 const SOUNDS: [(&str, &[u8]); 4] = [
     (
@@ -46,47 +41,10 @@ const SOUNDS: [(&str, &[u8]); 4] = [
     ),
 ];
 
-const COIN_FILES: [(&str, &[u8]); 4] = [
-    (
-        "sounds/coin.wav",
-        include_bytes!("../../demo/sounds/coin.wav"),
-    ),
-    (
-        "scripts/coin.luau",
-        include_bytes!("../starts/coins/coin.luau"),
-    ),
-    (
-        "scripts/platform.luau",
-        include_bytes!("../starts/coins/platform.luau"),
-    ),
-    (
-        "scripts/score.client.luau",
-        include_bytes!("../starts/coins/score.client.luau"),
-    ),
-];
-
-macro_rules! adventure_files {
-    ($($name:literal),*) => {
-        [$((
-            concat!("scripts/", $name),
-            include_bytes!(concat!("../starts/adventure/", $name)).as_slice(),
-        )),*]
-    };
-}
-
-const ADVENTURE_SCRIPTS: [(&str, &[u8]); 11] = adventure_files![
-    "title.luau",
-    "title.client.luau",
-    "level.luau",
-    "level.client.luau",
-    "hero.luau",
-    "hero.client.luau",
-    "hero.move.luau",
-    "enemy.luau",
-    "enemy.client.luau",
-    "pickup.luau",
-    "gate.luau"
-];
+const COIN_FILES: [(&str, &[u8]); 1] = [(
+    "sounds/coin.wav",
+    include_bytes!("../../demo/sounds/coin.wav"),
+)];
 
 const ADVENTURE_FILES: [(&str, &[u8]); 2] = [
     (
@@ -101,9 +59,8 @@ const ADVENTURE_FILES: [(&str, &[u8]); 2] = [
 
 const ADVENTURE_CONTROLS: &str = include_str!("../starts/adventure/controls.ron");
 
-const EDITOR_FILES: [(&str, &str); 3] = [
+const EDITOR_FILES: [(&str, &str); 2] = [
     (".gitignore", ".cooked/\n.narcoleptic/\n"),
-    (".luaurc", "{\n    \"languageMode\": \"nocheck\"\n}\n"),
     (
         ".vscode/settings.json",
         include_str!("../../demo/.vscode/settings.json"),
@@ -146,6 +103,14 @@ impl Start {
         matches!(self, Self::Basic | Self::Coins)
     }
 
+    fn scripts(self) -> &'static [StartScript] {
+        match self {
+            Self::Coins => &COINS,
+            Self::Adventure => &ADVENTURE,
+            Self::Basic | Self::Empty => &[],
+        }
+    }
+
     fn scenes(self, first: &str, view: CameraView) -> Vec<(String, SavedScene)> {
         let one = |scene| vec![(first.to_owned(), scene)];
         match self {
@@ -169,6 +134,7 @@ pub struct Choices {
     pub folder: PathBuf,
     pub name: String,
     pub start: Start,
+    pub language: Language,
     pub view: CameraView,
     pub players: u32,
     pub gravity: f32,
@@ -180,6 +146,7 @@ pub fn create(choices: &Choices) -> Result<()> {
         name: choices.name.trim().to_owned(),
         players: choices.players,
         gravity: choices.gravity,
+        language: choices.language,
         sounds: Sounds {
             step: SOUNDS[0].0.into(),
             jump: SOUNDS[1].0.into(),
@@ -197,7 +164,9 @@ pub fn create(choices: &Choices) -> Result<()> {
     }
     let mut scenes = Vec::new();
     for (file, scene) in choices.start.scenes(&project.first_scene, choices.view) {
-        scenes.push((file, write_scene(&scene, &registry())?));
+        let text = write_scene(&scene, &registry())?;
+        let ending = format!(".{}\"", choices.language.ending());
+        scenes.push((file, text.replace(".luau\"", &ending)));
     }
     let controls = match choices.start {
         Start::Adventure => ADVENTURE_CONTROLS,
@@ -216,9 +185,21 @@ pub fn create(choices: &Choices) -> Result<()> {
     }
     if choices.start == Start::Adventure {
         files.extend(ADVENTURE_FILES);
-        files.extend(ADVENTURE_SCRIPTS);
-        files.push(COIN_FILES[2]);
     }
+    let scripts: Vec<(String, &str)> = choices
+        .start
+        .scripts()
+        .iter()
+        .map(|script| {
+            let file = format!("scripts/{}.{}", script.name, choices.language.ending());
+            (file, script.text(choices.language))
+        })
+        .collect();
+    files.extend(
+        scripts
+            .iter()
+            .map(|(file, text)| (file.as_str(), text.as_bytes())),
+    );
     fs::create_dir_all(folder.join("scripts"))
         .with_context(|| format!("could not create {}", folder.display()))?;
     for (file, contents) in files {
@@ -234,17 +215,17 @@ fn write(path: &Path, contents: &[u8]) -> Result<()> {
     fs::write(path, contents).with_context(|| format!("could not save {}", path.display()))
 }
 
-pub fn refresh_types(folder: &Path) {
+pub fn refresh_types(folder: &Path, language: Language, scripts: &[String]) {
     if !folder.join(PROJECT_FILE).exists() {
         return;
     }
-    let path = folder.join(TYPES_FILE);
-    let text = definitions(&registry());
-    if fs::read_to_string(&path).is_ok_and(|old| old == text) {
-        return;
-    }
-    if let Err(error) = write(&path, text.as_bytes()) {
-        log::warn!("{error:#}");
+    let mut languages: BTreeSet<Language> = scripts
+        .iter()
+        .filter_map(|file| Language::of(file))
+        .collect();
+    languages.insert(language);
+    if let Err(error) = write_editor_files(folder, &registry(), &languages) {
+        log::warn!("{error}");
     }
 }
 

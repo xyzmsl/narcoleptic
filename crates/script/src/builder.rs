@@ -19,10 +19,12 @@ use crate::{
     language::{Language, is_script},
     problem::{Problem, Result, problem},
     runtime::Event,
+    types::write_file,
 };
 
 const FOLDER: &str = ".narcoleptic";
 const MOST_MISTAKES: usize = 8;
+const COMPILED: [Language; 2] = [Language::Rust, Language::Cpp];
 const MOST_COMPILERS: usize = 4;
 
 const NO_CLANG: &str = "C++ scripts need LLVM with clang and lld. Install it from \
@@ -57,14 +59,12 @@ fn failed(error: impl std::fmt::Display) -> Problem {
     problem(error.to_string())
 }
 
-fn write(path: &Path, text: &str) -> Result<()> {
-    if fs::read_to_string(path).is_ok_and(|old| old == text) {
-        return Ok(());
+fn forward(text: &str) -> String {
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text.to_owned()
     }
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder).map_err(failed)?;
-    }
-    fs::write(path, text).map_err(|error| problem(format!("{}: {error}", path.display())))
 }
 
 fn belongs(file: &str, language: Language) -> bool {
@@ -75,6 +75,8 @@ fn belongs(file: &str, language: Language) -> bool {
 impl Builder {
     pub fn new(root: &Path, registry: &Registry) -> Self {
         let root = std::path::absolute(root).unwrap_or_else(|_| root.to_owned());
+        let plain = root.to_str().and_then(|root| root.strip_prefix(r"\\?\"));
+        let root = plain.map_or(root.clone(), PathBuf::from);
         Self {
             root,
             rust_parts: kits::rust_parts(registry),
@@ -84,9 +86,7 @@ impl Builder {
 
     fn sources(&self, language: Language) -> Result<Vec<Source>> {
         let files = Assets::new(&self.root).files().map_err(failed)?;
-        let files = files
-            .into_iter()
-            .filter(|file| belongs(file, language));
+        let files = files.into_iter().filter(|file| belongs(file, language));
         files
             .map(|file| {
                 let text = fs::read_to_string(self.root.join(&file));
@@ -121,19 +121,32 @@ impl Builder {
         program.is_file() && stamp.is_ok_and(|stamp| stamp == self.stamp(language, sources))
     }
 
+    pub fn state(&self) -> String {
+        COMPILED
+            .map(|language| match self.sources(language) {
+                Ok(sources) => self.stamp(language, &sources),
+                Err(error) => error.text,
+            })
+            .join(" ")
+    }
+
     pub fn is_ready(&self) -> bool {
-        [Language::Rust, Language::Cpp].into_iter().all(|language| {
+        COMPILED.into_iter().all(|language| {
             let sources = self.sources(language);
             sources.is_ok_and(|sources| sources.is_empty() || self.is_built(language, &sources))
         })
     }
 
     pub fn build(&self) -> Result<()> {
-        for language in [Language::Rust, Language::Cpp] {
+        for language in COMPILED {
             let sources = self.sources(language)?;
             let program = self.root.join(program_file(language));
             if sources.is_empty() {
-                let _ = fs::remove_file(&program);
+                let stamp = program.with_extension("stamp");
+                if stamp.exists() {
+                    let _ = fs::remove_file(&program);
+                    let _ = fs::remove_file(stamp);
+                }
                 continue;
             }
             if self.is_built(language, &sources) {
@@ -145,29 +158,29 @@ impl Builder {
             };
             fs::copy(made, &program).map_err(failed)?;
             let stamp = self.stamp(language, &sources);
-            write(&program.with_extension("stamp"), &stamp)?;
+            write_file(&program.with_extension("stamp"), &stamp)?;
         }
         Ok(())
     }
 
-    pub fn write_kits(&self) -> Result<()> {
-        let sources = self.sources(Language::Rust)?;
-        if !sources.is_empty() {
-            self.write_rust(&sources)?;
+    pub fn write_kit(&self, language: Language) -> Result<()> {
+        match language {
+            Language::Rust => self.write_rust(&self.sources(language)?).map(drop),
+            _ => {
+                let folders = ["-I.narcoleptic/cpp", "-I.", "-DNARCOLEPTIC_FILE=\"\""];
+                let flags = [&CPP_FLAGS[..], &folders].concat().join("\n") + "\n";
+                write_file(&self.root.join("compile_flags.txt"), &flags)?;
+                self.write_cpp().map(drop)
+            }
         }
-        if !self.sources(Language::Cpp)?.is_empty() {
-            self.write_cpp()?;
-        }
-        Ok(())
     }
 
     fn write_cpp(&self) -> Result<PathBuf> {
         let folder = self.root.join(FOLDER).join("cpp");
-        write(&folder.join("narcoleptic.hpp"), kits::CPP_KIT)?;
-        write(&folder.join("numbers.hpp"), &kits::cpp_numbers())?;
-        write(&folder.join("parts.hpp"), &self.cpp_parts)?;
-        write(&folder.join("runtime.cpp"), kits::CPP_RUNTIME)?;
-        write(&folder.join("compile_flags.txt"), &(CPP_FLAGS.join("\n") + "\n"))?;
+        write_file(&folder.join("narcoleptic.hpp"), kits::CPP_KIT)?;
+        write_file(&folder.join("numbers.hpp"), &kits::cpp_numbers())?;
+        write_file(&folder.join("parts.hpp"), &self.cpp_parts)?;
+        write_file(&folder.join("runtime.cpp"), kits::CPP_RUNTIME)?;
         Ok(folder)
     }
 
@@ -191,19 +204,31 @@ impl Builder {
         let objects = folder.join("objects");
         fs::create_dir_all(&objects).map_err(failed)?;
         let mut shared = DefaultHasher::new();
-        for source in sources.iter().filter(|source| !source.file.ends_with(".cpp")) {
+        for source in sources
+            .iter()
+            .filter(|source| !source.file.ends_with(".cpp"))
+        {
             (&source.file, &source.text).hash(&mut shared);
         }
-        (kits::CPP_KIT, &self.cpp_parts, kits::cpp_numbers(), CPP_FLAGS).hash(&mut shared);
+        (
+            kits::CPP_KIT,
+            &self.cpp_parts,
+            kits::cpp_numbers(),
+            CPP_FLAGS,
+        )
+            .hash(&mut shared);
         let shared = shared.finish();
         let named = |file: &str, text: &str| {
             let mut hasher = DefaultHasher::new();
             (shared, file, text).hash(&mut hasher);
             (file.to_owned(), format!("{:016x}.o", hasher.finish()))
         };
-        let scripts = sources.iter().filter(|source| source.file.ends_with(".cpp"));
-        let mut wanted: Vec<(String, String)> =
-            scripts.map(|source| named(&source.file, &source.text)).collect();
+        let scripts = sources
+            .iter()
+            .filter(|source| source.file.ends_with(".cpp"));
+        let mut wanted: Vec<(String, String)> = scripts
+            .map(|source| named(&source.file, &source.text))
+            .collect();
         wanted.push(named(".narcoleptic/cpp/runtime.cpp", kits::CPP_RUNTIME));
         for old in fs::read_dir(&objects).map_err(failed)?.flatten() {
             let name = old.file_name();
@@ -250,23 +275,23 @@ impl Builder {
     fn write_rust(&self, sources: &[Source]) -> Result<PathBuf> {
         let folder = self.root.join(FOLDER).join("rust");
         let kit = folder.join("narcoleptic");
-        write(
+        write_file(
             &folder.join("Cargo.toml"),
             "[package]\nname = \"scripts\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = \
              false\n\n[lib]\ncrate-type = [\"cdylib\"]\npath = \
              \"lib.rs\"\n\n[dependencies]\nnarcoleptic = { path = \"narcoleptic\" \
-             }\n\n[profile.release]\npanic = \"abort\"\ncodegen-units = 4\n\n[workspace]\nmembers = \
+             }\n\n[profile.release]\npanic = \"abort\"\ncodegen-units = 4\ndebug = \"line-tables-only\"\n\n[workspace]\nmembers = \
              [\"narcoleptic\"]\n",
         )?;
-        write(
+        write_file(
             &kit.join("Cargo.toml"),
             "[package]\nname = \"narcoleptic\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish \
              = false\n\n[lib]\npath = \"lib.rs\"\n",
         )?;
-        write(&kit.join("lib.rs"), kits::RUST_KIT)?;
-        write(&kit.join("parts.rs"), &self.rust_parts)?;
-        write(&kit.join("numbers.rs"), &kits::rust_numbers())?;
-        write(&folder.join("lib.rs"), &self.rust_modules(sources))?;
+        write_file(&kit.join("lib.rs"), kits::RUST_KIT)?;
+        write_file(&kit.join("parts.rs"), &self.rust_parts)?;
+        write_file(&kit.join("numbers.rs"), &kits::rust_numbers())?;
+        write_file(&folder.join("lib.rs"), &self.rust_modules(sources))?;
         Ok(folder)
     }
 
@@ -285,7 +310,6 @@ impl Builder {
                 [
                     format!("--remap-path-prefix={}/=", self.root.display()),
                     "-Clink-arg=--export=__stack_pointer".to_owned(),
-                    "-Clink-arg=--strip-debug".to_owned(),
                 ]
                 .join("\x1f"),
             )
@@ -324,8 +348,12 @@ impl Builder {
     }
 
     fn mistakes(&self, text: &str) -> String {
-        let root = format!("{}/", self.root.display());
-        let shorten = |line: &str| line.replace(&root, "").replace("../../", "");
+        if let Some((_, class)) = text.split_once("duplicate symbol: nl_only_one(") {
+            let class = class.split('*').next().unwrap_or_default();
+            return format!("two C++ scripts have a class called {class}. Rename one of them");
+        }
+        let root = forward(&format!("{}/", self.root.display()));
+        let shorten = |line: &str| forward(line).replace(&root, "").replace("../../", "");
         let lines: Vec<String> = text.lines().map(shorten).collect();
         let mistakes: Vec<&String> = lines
             .iter()
@@ -388,7 +416,9 @@ impl Folder {
     fn write(&self, text: &mut String, depth: usize) {
         let space = "    ".repeat(depth);
         for (name, file) in &self.files {
-            text.push_str(&format!("{space}#[path = {file:?}]\n{space}pub mod {name};\n"));
+            text.push_str(&format!(
+                "{space}#[path = {file:?}]\n{space}pub mod {name};\n"
+            ));
         }
         for (name, folder) in &self.folders {
             text.push_str(&format!("{space}pub mod {name} {{\n"));

@@ -1,13 +1,13 @@
 # Narcoleptic: plan
 
-**Goal for v1:** an engine for many kinds of games, 2D and 3D, alone or together. Games are built in our own editor, scripted in Luau, and run on Linux and Windows.
+**Goal for v1:** an engine for many kinds of games, 2D and 3D, alone or together. Games are built in our own editor, scripted in the language you like, and run on Linux and Windows.
 
 **What we measure it against:** a large indie co-op action game, with fast movement, parties of up to 4, a solo home base, small levels and open areas. If the engine can carry that, smaller games fit too. The game itself is a separate project.
 
 ## Design decisions to lock in early
 
 1. **Server-authoritative from the start.** Single-player is just a client talking to a server in the same process, so multiplayer never has to be retrofitted.
-2. **Register each component once.** One Rust derive feeds scene files, the editor inspector, Luau bindings and network replication.
+2. **Register each component once.** One Rust derive feeds scene files, the editor inspector, script bindings and network replication.
 3. **Separate simulation from rendering.** The simulation runs at a fixed 60 Hz and can run without a window, which gives us the dedicated server and automated tests.
 4. **The engine has no game rules.** Whatever one game may want differently belongs in project settings or scripts. Choices for a new project only fill in settings, so they can all be changed later.
 
@@ -19,7 +19,7 @@
 | Graphics | `wgpu` **30**, not 31, because the current `egui-wgpu` requires 30. It uses Vulkan on both systems, and other APIs only if Vulkan is missing |
 | Window and input | `winit`, `gilrs` |
 | Physics | `rapier3d` |
-| Scripting | `mlua` with Luau |
+| Scripting | `mlua` for Luau, `rustpython` for Python, `rquickjs` for JavaScript, `swc` to remove TypeScript's types, `wasmtime` for Rust and C++ |
 | Network transport | `quinn` (encrypted QUIC), plus an in-process version |
 | Audio | `kira` |
 | Editor UI | `egui`, `egui_dock` |
@@ -29,7 +29,7 @@ We write our own move/rotate/scale gizmo, since `transform-gizmo-egui` is still 
 
 ## How the parts fit together
 
-- **World** (`crates/ecs`): entities made of components. `#[derive(Component)]` describes a component's fields, and registering it makes it available by name. Scene files, replication, Luau and the editor use this.
+- **World** (`crates/ecs`): entities made of components. `#[derive(Component)]` describes a component's fields, and registering it makes it available by name. Scene files, replication, scripts and the editor use this.
 - **Scene files** (`.scene.ron`): readable text, meant to be edited by hand and compared in Git. Missing fields get their default, and mistakes are reported with their line. Anything that shouldn't be saved implements `Component` by hand.
 - **Models** (`crates/assets`): the first load converts a `.glb` into a cooked file in `.cooked`, next to the assets. Later loads use that until the source changes. Cooked files are safe to delete and aren't in Git.
 - **Ticks:** game logic only changes the world in `Game::tick`. The same scene and number of ticks always give the same result on the same build.
@@ -55,12 +55,16 @@ All of this is in `crates/net`.
 
 ## Scripting
 
-`crates/script` runs Luau. [scripting.md](scripting.md) explains how to use it.
+`crates/script` runs scripts in six languages. [scripting.md](scripting.md) and [languages.md](languages.md) explain how to use them.
 
-- **One environment per side:** the server and each client have their own Luau environment, and the file name decides where a script runs. Every file gets its own global variables.
+- **One core for all languages:** everything a script can ask the engine for is one numbered function with neutral values. A language only translates its own values to those, so all of them can do the same, and one test describes what each has to manage.
+- **Two kinds:** Luau, Python and JavaScript run directly. Rust and C++ are compiled to WebAssembly with the tools the developer already has, which gives one file for all systems, reloading and a sandbox. An engine is started when the first script needs it.
+- **Why RustPython:** the normal Python would have to be shipped with every game, and it can't be locked in. RustPython is slower, but it is part of the program.
+
+- **One environment per side:** the server and each client have their own environment, and the file name decides where a script runs. Every file gets its own global variables.
 - **Access to components:** scripts use the same descriptions as scene files, so a new component is available without extra code. The world is handed to the scripts while they run, so no unsafe code is needed.
-- **Callbacks instead of long-running scripts:** a script returns a table of functions. That makes reloading simple, because only the functions are replaced.
-- **Movement:** scripts ending in `.move.luau` get their own environment on the server and on each client. Everything they remember is part of the replicated state, so the client can go back and repeat ticks. The rest of the world is read-only for them.
+- **Callbacks instead of long-running scripts:** a script is a table or class with functions. That makes reloading simple, because only the functions are replaced.
+- **Movement:** scripts with `.move` in their name get their own environment on the server and on each client. Everything they remember is part of the replicated state, so the client can go back and repeat ticks. The rest of the world is read-only for them.
 - **User interface:** scripts describe what to show, and the engine lays it out and draws it. There is no separate format to learn, and nothing to keep in step by hand.
 - **Trust:** scripts can't reach files, the network or other programs. A watchdog thread stops scripts that run too long, and normal scripts don't pay for it. Numbers that would break physics, such as infinity, are refused.
 - **Using things:** the client sends where the player looks and whether they press E. The server decides what that is, and tells the client through the `LooksAt` component, so both always agree.

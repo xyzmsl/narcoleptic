@@ -21,7 +21,7 @@ use narcoleptic_project::{Opened, exported_game};
 use narcoleptic_render::{Gpu, capture};
 use narcoleptic_runtime::{Game, WindowOptions, run};
 use player::{Line, Sandbox, Setup, connect, load_controls};
-use server::{GameServer, data_folder, registry, saves_folder};
+use server::{GameServer, build_scripts, data_folder, registry, saves_folder};
 
 fn main() -> Result<()> {
     start_log();
@@ -77,6 +77,7 @@ fn start() -> Result<()> {
         );
         return Ok(());
     }
+    build_scripts(&opened.folder)?;
     let controls = load_controls(&assets)?;
     let line = Line {
         lag: args.lag,

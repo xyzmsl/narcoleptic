@@ -1,11 +1,13 @@
 mod game;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub use game::{GameEvent, GameServer, Spin, ToGame, rules};
 
+use anyhow::{Result, anyhow};
 use narcoleptic_ecs::Registry;
-use narcoleptic_project::Project;
+use narcoleptic_project::{Project, exported_game};
+use narcoleptic_script::Builder;
 
 pub fn registry() -> Registry {
     let mut registry = Registry::default();
@@ -13,6 +15,18 @@ pub fn registry() -> Registry {
     narcoleptic_physics::register_components(&mut registry);
     registry.register::<Spin>();
     registry
+}
+
+pub fn build_scripts(folder: &Path) -> Result<()> {
+    if exported_game().is_some() {
+        return Ok(());
+    }
+    let builder = Builder::new(folder, &registry());
+    if builder.is_ready() {
+        return Ok(());
+    }
+    log::info!("building the scripts");
+    builder.build().map_err(|error| anyhow!("{error}"))
 }
 
 pub fn data_folder() -> PathBuf {

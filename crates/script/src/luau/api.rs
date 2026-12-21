@@ -111,7 +111,9 @@ impl ComponentRef {
     pub fn read(&self, host: &Host) -> Result<Var> {
         let name = self.info.name;
         match host.get(self.entity, self.info)? {
-            Var::Nil if matches!(self.info.shape, Shape::Map(_)) => Ok(Var::Table(Default::default())),
+            Var::Nil if matches!(self.info.shape, Shape::Map(_)) => {
+                Ok(Var::Table(Default::default()))
+            }
             Var::Nil => Err(problem(format!("this entity has no {name} any more")).into()),
             value => Ok(value),
         }

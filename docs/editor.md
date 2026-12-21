@@ -12,13 +12,13 @@ A project is a folder with everything that belongs to a game:
 
 | | |
 |---|---|
-| `project.ron` | The settings: name, first scene, number of players, gravity and so on |
+| `project.ron` | The settings: name, first scene, language, number of players, gravity and so on |
 | `controls.ron` | Keys and gamepad buttons |
 | `*.scene.ron` | The levels. They have to be directly in the project's folder |
 | `*.glb`, `scripts`, `sounds` | Models, scripts and sounds. You can sort models and sounds into folders |
 | `.cooked`, `.narcoleptic` | Made by the engine. You can delete them at any time |
 
-What you choose for a new project only fills in the settings. Change them with **Project → Settings**. Choices for 2D and for different looks will appear there when the engine supports them.
+What you choose for a new project only fills in the settings. The language decides what its first scripts are written in, and you can [mix languages](languages.md) later. Change them with **Project → Settings**. Choices for 2D and for different looks will appear there when the engine supports them.
 
 The same window is where you add and remove the actions of the game, such as `dash` or `bag`, and choose their keys and gamepad buttons. [Scripts](scripting.md#controls) ask for them by name.
 
@@ -26,7 +26,7 @@ The same window is where you add and remove the actions of the game, such as `da
 
 **Project → Export** makes a folder that runs on its own. Give the whole folder to others. They need a graphics card that supports Vulkan.
 
-- The game contains scenes, scripts, sounds and prepared models, but not your `.glb` and `.blend` files. Anyone can read the scripts and scenes.
+- The game contains scenes, scripts, sounds and prepared models, but not your `.glb` and `.blend` files. Anyone can read the scenes and scripts, except that scripts in Rust and C++ are included without their source code.
 - When the editor runs from source, it builds the programs first. That takes a few minutes the first time. You can continue working, but keep the editor open. For Windows games on Linux, you need what the [readme](../README.md) lists for Windows builds.
 - Linux games need a system that is about as new as the one they were built on.
 - Playing together has no menu yet. Start the game from a terminal with `--host`, or `--connect ADDRESS`.
@@ -69,7 +69,7 @@ If several objects are selected, they move, rotate and scale together, but **Pro
 ## Good to know
 
 - New files show up by themselves, and models that you export again from Blender are reloaded, also while playing.
-- Scripts are written in your own code editor. Double-click a script to open it. While playing, changes to it apply at once.
+- Scripts are written in your own code editor. Double-click a script to open it. While playing, changes to it apply at once. [Rust and C++](languages.md#building-rust-and-c) need a few seconds.
 - Scene files stay readable text. The editor leaves out values that are at their default, and doesn't keep comments.
 - If another program changes the scene file, the editor asks before replacing it.
 - If the game crashes while you play, the editor keeps running and your scene is safe.

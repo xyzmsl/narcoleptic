@@ -1,6 +1,10 @@
+use serde::{Deserialize, Serialize};
+
 use crate::host::Side;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub enum Language {
     #[default]
     Luau,
@@ -56,8 +60,12 @@ impl Language {
             Self::Python => "Easy to read. The slowest one, but fine for the rules of a game",
             Self::JavaScript => "The language of the web",
             Self::TypeScript => "JavaScript that knows its types, so your code editor helps more",
-            Self::Rust => "Compiled. Very fast, and the language of this engine",
-            Self::Cpp => "Compiled. Very fast, without the C++ standard library",
+            Self::Rust => {
+                "Very fast. Needs Rust on your computer, but not on the computers of players"
+            }
+            Self::Cpp => {
+                "Very fast. Needs LLVM on your computer, but not on the computers of players"
+            }
         }
     }
 

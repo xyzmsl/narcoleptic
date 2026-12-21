@@ -54,7 +54,11 @@ impl From<&str> for {name} {{
     text
 }
 
-fn describe(shape: &'static Shape, known: &mut BTreeSet<&'static str>, text: &mut String) -> String {
+fn describe(
+    shape: &'static Shape,
+    known: &mut BTreeSet<&'static str>,
+    text: &mut String,
+) -> String {
     match shape {
         Shape::Bool => "bool".into(),
         Shape::Int { .. } => "i64".into(),
@@ -92,7 +96,10 @@ fn declare(
                 .iter()
                 .map(|field| (field.name, describe(field.shape, known, text)))
                 .collect();
-            let _ = write!(text, "\n#[derive(Debug, Clone, PartialEq)]\npub struct {name} {{\n");
+            let _ = write!(
+                text,
+                "\n#[derive(Debug, Clone, PartialEq)]\npub struct {name} {{\n"
+            );
             for (field, inner) in &types {
                 let _ = writeln!(text, "    pub {field}: {inner},");
             }
@@ -117,7 +124,11 @@ fn declare(
                  Value {{\n        Value::table([\n"
             );
             for field in *fields {
-                let _ = writeln!(text, "            (\"{0}\", self.{0}.to_value()),", field.name);
+                let _ = writeln!(
+                    text,
+                    "            (\"{0}\", self.{0}.to_value()),",
+                    field.name
+                );
             }
             let _ = write!(
                 text,
@@ -141,7 +152,10 @@ fn declare(
                 .iter()
                 .map(|variant| variant.payload.map(|shape| describe(shape, known, text)))
                 .collect();
-            let _ = write!(text, "\n#[derive(Debug, Clone, PartialEq)]\npub enum {name} {{\n");
+            let _ = write!(
+                text,
+                "\n#[derive(Debug, Clone, PartialEq)]\npub enum {name} {{\n"
+            );
             for (variant, payload) in variants.iter().zip(&payloads) {
                 let payload = payload.as_ref().map(|payload| format!("({payload})"));
                 let _ = writeln!(text, "    {}{},", variant.name, payload.unwrap_or_default());
@@ -207,9 +221,8 @@ fn literal(value: &Value, shape: &Shape) -> String {
         }
         (Value::Struct(values), Shape::Struct { name, fields, .. }) => {
             let parts = values.iter().zip(*fields);
-            let parts = parts.map(|((name, value), field)| {
-                format!("{name}: {}", literal(value, field.shape))
-            });
+            let parts = parts
+                .map(|((name, value), field)| format!("{name}: {}", literal(value, field.shape)));
             format!("{name} {{ {} }}", parts.collect::<Vec<_>>().join(", "))
         }
         (Value::Enum(variant, payload), Shape::Enum { name, variants, .. }) => {

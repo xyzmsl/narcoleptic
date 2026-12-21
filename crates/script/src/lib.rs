@@ -31,5 +31,5 @@ pub use language::{Language, is_script};
 pub use note::Note;
 pub use problem::Problem;
 pub use runner::{ScriptRunner, SharedMovement};
-pub use types::definitions;
+pub use types::{TYPES_FILE, definitions, write_editor_files};
 pub use ui::{Element, Kind, Panel, Style, UiChange, UiEvent};

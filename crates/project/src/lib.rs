@@ -4,6 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use narcoleptic_script::Language;
 use serde::{Deserialize, Serialize};
 
 pub const PROJECT_FILE: &str = "project.ron";
@@ -15,6 +16,7 @@ pub const MOST_PLAYERS: u32 = 32;
 pub struct Project {
     pub name: String,
     pub first_scene: String,
+    pub language: Language,
     pub players: u32,
     pub gravity: f32,
     pub reach: f32,
@@ -38,6 +40,7 @@ impl Default for Project {
         Self {
             name: "Narcoleptic".into(),
             first_scene: "main.scene.ron".into(),
+            language: Language::Luau,
             players: 8,
             gravity: 9.81,
             reach: 2.5,
@@ -188,6 +191,7 @@ mod tests {
         let project = Project {
             name: "Moon \"base\" ü".into(),
             gravity: 1.62,
+            language: Language::Cpp,
             sounds: Sounds {
                 step: "sounds/step.wav".into(),
                 ..Default::default()
@@ -209,6 +213,7 @@ mod tests {
             "(gravity: inf)",
             "(reach: NaN)",
             "(grafity: 1.0)",
+            "(language: Fortran)",
         ] {
             assert!(Project::parse(wrong).is_err(), "{wrong}");
         }
