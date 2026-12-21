@@ -65,8 +65,16 @@ impl Language {
         }
     }
 
+    pub fn needs(self) -> Option<&'static str> {
+        match self {
+            Self::Rust => Some("Rust"),
+            Self::Cpp => Some("LLVM"),
+            _ => None,
+        }
+    }
+
     pub fn is_compiled(self) -> bool {
-        matches!(self, Self::Rust | Self::Cpp)
+        self.needs().is_some()
     }
 
     pub(crate) fn engine(self) -> Self {

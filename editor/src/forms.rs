@@ -11,7 +11,7 @@ use narcoleptic_runtime::{
     egui::{self, Color32, ComboBox, DragValue, RichText, Ui},
     key_name,
 };
-use narcoleptic_script::Language;
+use narcoleptic_script::{Language, Pack, Part};
 use player::DEFAULT_CONTROLS;
 
 use crate::{
@@ -58,6 +58,24 @@ pub fn choose_language(ui: &mut Ui, language: &mut Language) {
             for other in Language::ALL {
                 ui.selectable_value(language, other, other.name())
                     .on_hover_text(other.about());
+            }
+        });
+}
+
+pub fn choose_languages(ui: &mut Ui, pack: &mut Pack) {
+    egui::Grid::new("languages")
+        .num_columns(3)
+        .spacing([10.0, 4.0])
+        .show(ui, |ui| {
+            for part in Part::ALL {
+                let mut language = pack.language(part);
+                ui.label(part.name());
+                ui.push_id(part, |ui| choose_language(ui, &mut language));
+                ui.weak(part.about());
+                ui.end_row();
+                if language != pack.language(part) {
+                    pack.set(part, language);
+                }
             }
         });
 }
@@ -128,7 +146,7 @@ impl SettingsForm {
     pub fn show(&mut self, context: &egui::Context, files: &Files) -> Option<Answer> {
         let mut answer = None;
         let response = egui::Modal::new(egui::Id::unique("project settings")).show(context, |ui| {
-            ui.set_width(540.0);
+            ui.set_width(610.0);
             ui.heading("Project settings");
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -188,9 +206,11 @@ impl SettingsForm {
                 choose(ui, "scene", &mut project.first_scene, &files.scenes, false);
             });
             let hint = "What new scripts are written in. The others stay as they are";
-            row(ui, "Language", hint, |ui| {
-                choose_language(ui, &mut project.language);
-            });
+            ui.label("Languages").on_hover_text(hint);
+            let mut pack = project.pack();
+            ui.vertical(|ui| choose_languages(ui, &mut pack));
+            project.set_pack(&pack);
+            ui.end_row();
             row(ui, "Players", "How many can play together", |ui| {
                 ui.add(DragValue::new(&mut project.players).range(1..=MOST_PLAYERS));
             });
@@ -533,7 +553,7 @@ impl ExportForm {
         let mut answer = None;
         let mut close = false;
         let response = egui::Modal::new(egui::Id::unique("export")).show(context, |ui| {
-            ui.set_width(540.0);
+            ui.set_width(610.0);
             ui.heading("Export the game");
             ui.label("Makes a folder that runs on its own, without the editor.");
             ui.add_space(6.0);

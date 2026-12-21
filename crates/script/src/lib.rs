@@ -11,6 +11,7 @@ mod kits;
 mod language;
 mod luau;
 mod note;
+mod pack;
 mod problem;
 #[cfg(feature = "python")]
 mod python;
@@ -29,6 +30,7 @@ pub use compiled::program_file;
 pub use host::{Message, Side, Sound, View};
 pub use language::{Language, is_script};
 pub use note::Note;
+pub use pack::{Mix, Pack, Part};
 pub use problem::Problem;
 pub use runner::{ScriptRunner, SharedMovement};
 pub use types::{TYPES_FILE, definitions, write_editor_files};

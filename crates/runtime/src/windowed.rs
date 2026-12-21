@@ -45,6 +45,7 @@ pub fn run(game: impl Game + 'static, mut world: World, options: WindowOptions) 
         options,
         clock: FixedStep::new(TICK_RATE, MAX_CATCH_UP),
         last_update: Instant::now(),
+        last_input: Instant::now(),
         input: Input::default(),
         gamepads: Gamepads::new(),
         focused: true,
@@ -140,6 +141,7 @@ struct App<G> {
     options: WindowOptions,
     clock: FixedStep,
     last_update: Instant,
+    last_input: Instant,
     input: Input,
     gamepads: Gamepads,
     focused: bool,
@@ -189,11 +191,26 @@ impl<G: Game> App<G> {
         })
     }
 
-    fn run_due_ticks(&mut self) {
+    fn take_input(&mut self) {
+        let now = Instant::now();
+        let dt = (now - self.last_input).as_secs_f32().min(MAX_FRAME_TIME);
+        self.last_input = now;
+        if let Some(view) = &mut self.view {
+            view.keep_pointer_inside();
+        }
+        self.gamepads.update(&mut self.input, self.focused);
+        self.game.take_input(&mut self.world, dt, &self.input);
+        self.input.end_frame();
+    }
+
+    fn run_due_ticks(&mut self, drawing: bool) {
         let now = Instant::now();
         let elapsed = (now - self.last_update).mul_f32(self.game.time_scale());
         let steps = self.clock.advance(elapsed);
         self.last_update = now;
+        if drawing || steps > 0 {
+            self.take_input();
+        }
         run_ticks(&mut self.game, &mut self.world, steps);
         self.totals.ticks += u64::from(steps);
     }
@@ -205,12 +222,9 @@ impl<G: Game> App<G> {
         let started = Instant::now();
         let dt = (started - view.last_frame).as_secs_f32();
         view.last_frame = started;
-        view.keep_pointer_inside();
-        self.gamepads.update(&mut self.input, self.focused);
         let alpha = self.clock.alpha();
         self.game
-            .update(&mut self.world, dt.min(MAX_FRAME_TIME), alpha, &self.input);
-        self.input.end_frame();
+            .update(&mut self.world, dt.min(MAX_FRAME_TIME), alpha);
         self.follow_mouse_use();
 
         let Some(view) = &mut self.view else {
@@ -408,7 +422,7 @@ impl<G: Game> ApplicationHandler for App<G> {
                 }
             }
             WindowEvent::RedrawRequested => {
-                self.run_due_ticks();
+                self.run_due_ticks(true);
                 if let Err(error) = self.draw(event_loop) {
                     self.fail(event_loop, error);
                 }
@@ -424,7 +438,7 @@ impl<G: Game> ApplicationHandler for App<G> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        self.run_due_ticks();
+        self.run_due_ticks(false);
         let mut wake = Instant::now() + self.clock.until_next();
         if let Some(view) = &mut self.view
             && let Some(retry_at) = view.retry_at

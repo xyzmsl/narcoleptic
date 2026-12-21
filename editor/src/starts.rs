@@ -1,11 +1,20 @@
-use narcoleptic_script::{Language, Side};
+use narcoleptic_script::{Language, Pack, Part, Side};
 
 pub struct StartScript {
-    pub name: &'static str,
+    name: &'static str,
+    part: Part,
     texts: [&'static str; Language::ALL.len()],
 }
 
 impl StartScript {
+    pub fn file(&self, language: Language) -> String {
+        format!("scripts/{}.{}", self.name, language.ending())
+    }
+
+    pub fn language(&self, pack: &Pack) -> Language {
+        pack.language(self.part)
+    }
+
     pub fn text(&self, language: Language) -> &'static str {
         let place = Language::ALL.iter().position(|&other| other == language);
         self.texts[place.unwrap_or_default()]
@@ -13,9 +22,10 @@ impl StartScript {
 }
 
 macro_rules! scripts {
-    ($($folder:literal $name:literal,)*) => {
+    ($($folder:literal $name:literal $part:ident,)*) => {
         [$(StartScript {
             name: $name,
+            part: Part::$part,
             texts: scripts!(@ $folder $name "luau" "py" "js" "ts" "rs" "cpp"),
         }),*]
     };
@@ -25,29 +35,29 @@ macro_rules! scripts {
 }
 
 pub static COINS: [StartScript; 3] = scripts![
-    "coins" "coin",
-    "coins" "platform",
-    "coins" "score.client",
+    "coins" "coin" Rules,
+    "coins" "platform" Enemies,
+    "coins" "score.client" Menus,
 ];
 
 pub static ADVENTURE: [StartScript; 12] = scripts![
-    "adventure" "title",
-    "adventure" "title.client",
-    "adventure" "level",
-    "adventure" "level.client",
-    "adventure" "hero",
-    "adventure" "hero.client",
-    "adventure" "hero.move",
-    "adventure" "enemy",
-    "adventure" "enemy.client",
-    "adventure" "pickup",
-    "adventure" "gate",
-    "coins" "platform",
+    "adventure" "title" Rules,
+    "adventure" "title.client" Menus,
+    "adventure" "level" Rules,
+    "adventure" "level.client" Menus,
+    "adventure" "hero" Rules,
+    "adventure" "hero.client" Menus,
+    "adventure" "hero.move" Movement,
+    "adventure" "enemy" Enemies,
+    "adventure" "enemy.client" Menus,
+    "adventure" "pickup" Rules,
+    "adventure" "gate" Rules,
+    "coins" "platform" Enemies,
 ];
 
 static NEW: [StartScript; 2] = scripts![
-    "common" "script",
-    "common" "script.move",
+    "common" "script" Rules,
+    "common" "script.move" Movement,
 ];
 
 pub fn starting_script(file: &str) -> String {

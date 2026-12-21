@@ -14,7 +14,7 @@ use narcoleptic_runtime::{
     run_ticks,
 };
 use narcoleptic_scene::{CameraView, Parent, Transform, spawn_scene, write_scene};
-use narcoleptic_script::Language;
+use narcoleptic_script::{Language, Pack, Part};
 use player::{Line, Solo};
 use server::{GameServer, registry};
 
@@ -340,10 +340,11 @@ impl<G: Game> Window<G> {
 
     fn frame(&mut self, events: Vec<Event>) {
         self.time += 1.0 / 60.0;
-        run_ticks(&mut self.editor, &mut self.world, 1);
         let dt = 1.0 / TICK_RATE as f32;
         self.editor
-            .update(&mut self.world, dt, 1.0, &Input::default());
+            .take_input(&mut self.world, dt, &Input::default());
+        run_ticks(&mut self.editor, &mut self.world, 1);
+        self.editor.update(&mut self.world, dt, 1.0);
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))),
             time: Some(self.time),
@@ -658,14 +659,20 @@ fn temporary(name: &str) -> PathBuf {
     folder
 }
 
-fn starts_run(language: Language) {
-    let folder = temporary(&format!("starts-{}", language.ending()));
+fn endings(pack: &Pack) -> String {
+    let endings = Part::ALL.map(|part| pack.language(part).ending());
+    endings.join("-")
+}
+
+fn starts_run(pack: impl Into<Pack>) {
+    let pack = pack.into();
+    let folder = temporary(&format!("starts-{}", endings(&pack)));
     for (start, name, _) in Start::ALL {
         let choices = Choices {
             folder: folder.join(name),
             name: name.into(),
             start,
-            language,
+            pack: pack.clone(),
             view: CameraView::FirstPerson,
             players: 3,
             gravity: 5.0,
@@ -674,7 +681,7 @@ fn starts_run(language: Language) {
         assert!(create(&choices).is_err(), "it would replace a project");
         let opened = Opened::open(&choices.folder).unwrap();
         assert_eq!(opened.project.name, name);
-        assert_eq!(opened.project.language, language);
+        assert_eq!(opened.project.pack(), pack);
         assert_eq!((opened.project.players, opened.project.gravity), (3, 5.0));
         let text = fs::read_to_string(&opened.scene).unwrap();
         let document = Document::read(registry(), &text).unwrap();
@@ -683,7 +690,7 @@ fn starts_run(language: Language) {
         let assets = Rc::new(Assets::new(&opened.folder));
         let files = assets.files().unwrap();
         for used in text.split('"').filter(|part| part.starts_with("scripts/")) {
-            assert_eq!(Language::of(used), Some(language));
+            assert!(pack.languages().contains(&Language::of(used).unwrap()));
             assert!(files.iter().any(|file| file == used), "{used}");
         }
         let sounds = &opened.project.sounds;
@@ -747,6 +754,52 @@ fn every_start_runs_in_rust() {
 #[test]
 fn every_start_runs_in_cpp() {
     starts_run(Language::Cpp);
+}
+
+#[test]
+fn language_packs_can_be_chosen_and_changed() {
+    let folder = temporary("packs");
+    let shell = Shell::new(folder.join("editor.ron"), folder.join("projects"));
+    let mut window = Window::around(shell, folder.clone());
+    window.click("➕ New project");
+    window.click("Adventure");
+    window.click("Rust + Luau");
+    assert!(window.shows("Luau for rules and menus, Rust for movement and enemies."));
+    window.click("Rust + Python");
+    window.click("Your own mix");
+    for name in ["Rules", "Movement", "Enemies", "Menus"] {
+        assert!(window.shows(name), "{name}");
+    }
+    window.click("C++ + Luau");
+    assert!(!window.shows("Movement"));
+    window.click("Create");
+    let project = folder.join("projects/My game");
+    let scripts = project.join("scripts");
+    for file in [
+        "hero.luau",
+        "hero.client.luau",
+        "hero.move.cpp",
+        "enemy.cpp",
+    ] {
+        assert!(scripts.join(file).exists(), "{file}");
+    }
+    assert!(!scripts.join("hero.move.luau").exists());
+    let opened = Opened::open(&project).unwrap();
+    let pack = Pack::pair(Language::Cpp, Language::Luau);
+    assert_eq!(opened.project.pack(), pack);
+
+    window.frame(vec![]);
+    window.click("Project");
+    window.click("Settings…");
+    assert!(window.shows("Enemies") && window.shows("C++"));
+    window.click("Cancel");
+    for _ in 0..600 {
+        window.frame(vec![]);
+        if !window.shows("Building the scripts") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 #[test]
@@ -891,7 +944,7 @@ fn coins_in_the_small_game_can_be_collected() {
         folder: folder.join("game"),
         name: "Coins".into(),
         start: Start::Coins,
-        language: Language::Luau,
+        pack: Language::Luau.into(),
         view: CameraView::FirstPerson,
         players: 1,
         gravity: 9.81,
@@ -973,10 +1026,11 @@ impl Bot {
 
     fn step(&mut self) {
         self.ticks += 1;
-        run_ticks(&mut self.game, &mut self.world, 1);
-        self.game
-            .update(&mut self.world, 1.0 / 60.0, 1.0, &self.input);
+        let dt = 1.0 / TICK_RATE as f32;
+        self.game.take_input(&mut self.world, dt, &self.input);
         self.input.end_frame();
+        run_ticks(&mut self.game, &mut self.world, 1);
+        self.game.update(&mut self.world, dt, 1.0);
         let (game, world) = (&mut self.game, &mut self.world);
         let mut output = self
             .context
@@ -1097,13 +1151,14 @@ impl Bot {
     }
 }
 
-fn adventure_can_be_won(language: Language) {
-    let folder = temporary(&format!("adventure-{}", language.ending()));
+fn adventure_can_be_won(pack: impl Into<Pack>) {
+    let pack = pack.into();
+    let folder = temporary(&format!("adventure-{}", endings(&pack)));
     let choices = Choices {
         folder: folder.join("game"),
         name: "Adventure".into(),
         start: Start::Adventure,
-        language,
+        pack,
         view: CameraView::FirstPerson,
         players: 4,
         gravity: 9.81,
@@ -1268,6 +1323,24 @@ fn the_adventure_can_be_won_with_lag_in_cpp() {
     adventure_can_be_won(Language::Cpp);
 }
 
+#[test]
+fn the_adventure_can_be_won_in_rust_and_luau() {
+    adventure_can_be_won(Pack::pair(Language::Rust, Language::Luau));
+}
+
+#[test]
+fn the_adventure_can_be_won_in_cpp_and_luau() {
+    adventure_can_be_won(Pack::pair(Language::Cpp, Language::Luau));
+}
+
+#[test]
+fn the_adventure_can_be_won_in_four_languages() {
+    let mut pack = Pack::pair(Language::Rust, Language::Python);
+    pack.set(Part::Movement, Language::Cpp);
+    pack.set(Part::Menus, Language::TypeScript);
+    adventure_can_be_won(pack);
+}
+
 fn wait_for<G: Game>(window: &mut Window<G>, text: &str) {
     let start = std::time::Instant::now();
     while !window.shows(text) {
@@ -1280,11 +1353,14 @@ fn wait_for<G: Game>(window: &mut Window<G>, text: &str) {
 #[test]
 fn compiled_scripts_are_built_when_playing_and_mix_with_others() {
     let folder = temporary("mixed");
+    let mut pack = Pack::from(Language::Rust);
+    pack.set(Part::Enemies, Language::Cpp);
+    pack.set(Part::Menus, Language::Python);
     let choices = Choices {
         folder: folder.join("game"),
         name: "Mixed".into(),
         start: Start::Coins,
-        language: Language::Rust,
+        pack,
         view: CameraView::FirstPerson,
         players: 1,
         gravity: 9.81,
@@ -1293,20 +1369,9 @@ fn compiled_scripts_are_built_when_playing_and_mix_with_others() {
     let game = &choices.folder;
     let scene = game.join("main.scene.ron");
     let text = fs::read_to_string(&scene).unwrap();
-    let text = text
-        .replace("(-4.0, 0.8, 9.0)", "(0.0, 0.8, 14.0)")
-        .replace("score.client.rs", "score.client.py")
-        .replace("platform.rs", "platform.cpp");
+    assert!(text.contains("score.client.py") && text.contains("platform.cpp"));
+    let text = text.replace("(-4.0, 0.8, 9.0)", "(0.0, 0.8, 14.0)");
     fs::write(&scene, text).unwrap();
-    for (script, ending) in [
-        (&crate::starts::COINS[2], "py"),
-        (&crate::starts::COINS[1], "cpp"),
-    ] {
-        let file = format!("scripts/{}.{ending}", script.name);
-        let language = Language::of(&file).unwrap();
-        fs::write(game.join(&file), script.text(language)).unwrap();
-        fs::remove_file(game.join(format!("scripts/{}.rs", script.name))).unwrap();
-    }
     let coin = game.join("scripts/coin.rs");
     let good = fs::read_to_string(&coin).unwrap();
     fs::write(&coin, good.replace("me.destroy()", "me.destry()")).unwrap();
@@ -1330,6 +1395,98 @@ fn compiled_scripts_are_built_when_playing_and_mix_with_others() {
         assert!(start.elapsed().as_secs() < 60);
         std::thread::sleep(std::time::Duration::from_millis(30));
         window.frame(vec![]);
+    }
+    fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn the_own_character_answers_at_once_and_moves_smoothly() {
+    const FRAMES: u32 = 3;
+    let folder = temporary("smooth");
+    for (name, start, view) in [
+        ("inside", Start::Basic, CameraView::FirstPerson),
+        ("behind", Start::Basic, CameraView::ThirdPerson),
+        ("above", Start::Coins, CameraView::TopDown),
+    ] {
+        let choices = Choices {
+            folder: folder.join(name),
+            name: name.into(),
+            start,
+            pack: Pack::default(),
+            view,
+            players: 1,
+            gravity: 9.81,
+        };
+        create(&choices).unwrap();
+        let opened = Opened::open(&choices.folder).unwrap();
+        let assets = Rc::new(Assets::new(&opened.folder));
+        let server = GameServer::open(&opened.scene, assets.clone(), &opened.project).unwrap();
+        let mut game = player::play_alone(
+            server,
+            Solo {
+                controls: player::load_controls(&assets).unwrap(),
+                assets,
+                project: opened.project.clone(),
+                registry: registry(),
+                camera: None,
+                saves: None,
+                line: Line::default(),
+            },
+        );
+        let mut world = World::new();
+        game.enter(&mut world);
+        run_ticks(&mut game, &mut world, 60);
+        let dt = 1.0 / (TICK_RATE * FRAMES) as f32;
+        let mut frame = |number: u32, keys: &[KeyCode]| {
+            let mut input = Input::default();
+            for &key in keys {
+                input.set_key(key, true);
+            }
+            game.take_input(&mut world, dt, &input);
+            let part = number % FRAMES;
+            if part == 0 {
+                run_ticks(&mut game, &mut world, 1);
+            }
+            game.update(&mut world, dt, part as f32 / FRAMES as f32);
+            let hero = game.player().unwrap();
+            let place = world
+                .get::<narcoleptic_scene::GlobalTransform>(hero)
+                .unwrap()
+                .at(part as f32 / FRAMES as f32);
+            (game.shown().position, Vec3::from(place.translation))
+        };
+
+        let (camera, hero) = frame(0, &[]);
+        let (moved_camera, moved_hero) = frame(1, &[KeyCode::KeyS]);
+        assert!(moved_camera.distance(camera) > 1e-3, "{name}");
+        assert!(moved_hero.distance(hero) > 1e-3, "{name}");
+
+        let mut last = moved_camera;
+        let mut steps = Vec::new();
+        for number in 2..FRAMES * 40 {
+            let (camera, _) = frame(number, &[KeyCode::KeyS]);
+            steps.push(camera.distance(last));
+            last = camera;
+        }
+        let steady = &steps[steps.len() / 2..];
+        let least = steady.iter().copied().fold(f32::MAX, f32::min);
+        let most = steady.iter().copied().fold(0.0, f32::max);
+        assert!(least > 0.0 && most - least < 1e-3, "{name}: {least} {most}");
+
+        let mut heights = Vec::new();
+        for number in FRAMES * 40..FRAMES * 100 {
+            let jumps = [KeyCode::Space];
+            let keys: &[KeyCode] = if number < FRAMES * 42 { &jumps } else { &[] };
+            heights.push(frame(number, keys).0.y);
+        }
+        let speeds: Vec<f32> = heights.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        let highest = heights.iter().copied().fold(f32::MIN, f32::max);
+        assert!(highest > heights[0] + 0.5, "{name}");
+        let bumps = speeds
+            .windows(2)
+            .filter(|pair| (pair[1] - pair[0]).abs() > 0.01)
+            .count();
+        assert!(bumps <= 4, "{name}: {bumps} bumps in {speeds:?}");
     }
     fs::remove_dir_all(&folder).unwrap();
 }

@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use narcoleptic_script::Language;
+use narcoleptic_script::{Language, Mix, Pack};
 use serde::{Deserialize, Serialize};
 
 pub const PROJECT_FILE: &str = "project.ron";
@@ -17,6 +17,8 @@ pub struct Project {
     pub name: String,
     pub first_scene: String,
     pub language: Language,
+    #[serde(skip_serializing_if = "Mix::is_empty")]
+    pub other_languages: Mix,
     pub players: u32,
     pub gravity: f32,
     pub reach: f32,
@@ -41,6 +43,7 @@ impl Default for Project {
             name: "Narcoleptic".into(),
             first_scene: "main.scene.ron".into(),
             language: Language::Luau,
+            other_languages: Mix::new(),
             players: 8,
             gravity: 9.81,
             reach: 2.5,
@@ -97,6 +100,15 @@ impl Project {
             );
         }
         Ok(())
+    }
+
+    pub fn pack(&self) -> Pack {
+        Pack::new(self.language, self.other_languages.clone())
+    }
+
+    pub fn set_pack(&mut self, pack: &Pack) {
+        self.language = pack.main();
+        self.other_languages = pack.mix().clone();
     }
 
     pub fn stamp(&self) -> u32 {
@@ -184,6 +196,8 @@ pub fn default_folder() -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use narcoleptic_script::Part;
+
     use super::*;
 
     #[test]
@@ -192,6 +206,7 @@ mod tests {
             name: "Moon \"base\" ü".into(),
             gravity: 1.62,
             language: Language::Cpp,
+            other_languages: [(Part::Menus, Language::Python)].into(),
             sounds: Sounds {
                 step: "sounds/step.wav".into(),
                 ..Default::default()
@@ -205,6 +220,11 @@ mod tests {
     fn missing_settings_get_their_default_and_mistakes_are_found() {
         let project = Project::parse("(name: \"Small\", players: 2)").unwrap();
         assert_eq!((project.players, project.gravity), (2, 9.81));
+        assert!(!project.write().unwrap().contains("other_languages"));
+        let mixed = Project::parse("(language: Luau, other_languages: {Movement: Rust})");
+        let pack = mixed.unwrap().pack();
+        assert_eq!(pack.language(Part::Movement), Language::Rust);
+        assert_eq!(pack.language(Part::Enemies), Language::Luau);
         for wrong in [
             "(name: \" \")",
             "(players: 0)",
@@ -214,6 +234,7 @@ mod tests {
             "(reach: NaN)",
             "(grafity: 1.0)",
             "(language: Fortran)",
+            "(other_languages: {Weather: Rust})",
         ] {
             assert!(Project::parse(wrong).is_err(), "{wrong}");
         }

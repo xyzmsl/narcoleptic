@@ -1,6 +1,6 @@
 # Script languages
 
-You can write a game in any of these, and mix them. You choose one for a new project. **Project → Settings** changes it, and **New script** lets you pick another for each script.
+You can write a game in any of these, and mix them. For a new project you choose one language or a [language pack](#language-packs), such as Rust + Luau. **Project → Settings** changes it, and **New script** lets you pick another for each script.
 
 | | Files | Good for | Needs |
 |---|---|---|---|
@@ -13,9 +13,30 @@ You can write a game in any of these, and mix them. You choose one for a new pro
 
 Only you need Rust or LLVM. Players of an exported game need nothing.
 
-All of them can do the same things, with the same names. The [scripting guide](scripting.md) explains those, with examples in Luau. This page shows how they look in the other languages. For larger examples, create an **Adventure** in the language you like: it is the same game in all six.
+All of them can do the same things, with the same names. The [scripting guide](scripting.md) explains those, with examples in Luau. This page shows how they look in the other languages. For larger examples, create an **Adventure** in the languages you like: it is always the same game.
 
-## Mixing
+## Language packs
+
+A pack says which language each part of the game is written in:
+
+| Part | What it contains | In Rust + Luau |
+|---|---|---|
+| Rules | Health, pickups, levels and saved games | Luau |
+| Movement | How the player walks, jumps and dashes | Rust |
+| Enemies | Enemies and moving platforms | Rust |
+| Menus | Menus, and everything else that one player sees | Luau |
+
+There are packs of Rust or C++ with Luau, Python or TypeScript. **Your own mix** lets you choose a language for every part. The first scripts of the project are then written that way, and new scripts start with the language of their part. In `project.ron`, a pack looks like this:
+
+```ron
+language: Luau,
+other_languages: {
+    Movement: Rust,
+    Enemies: Rust,
+},
+```
+
+## Mixing by hand
 
 The end of a file's name says which language it is, and `.client` and `.move` work everywhere. An entity can have scripts in different languages:
 

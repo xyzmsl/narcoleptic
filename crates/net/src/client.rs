@@ -279,6 +279,11 @@ impl Client {
         }
     }
 
+    pub fn ahead(&mut self, input: PlayerInput, dt: f32) -> Option<Body> {
+        let player = self.links.get(self.player?)?;
+        self.prediction.ahead(&mut self.latest, player, input, dt)
+    }
+
     fn on_message(&mut self, message: &[u8]) -> Result<()> {
         match postcard::from_bytes(message)? {
             ToClient::Control { entity } => {

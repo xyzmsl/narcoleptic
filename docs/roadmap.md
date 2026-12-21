@@ -117,10 +117,13 @@ Sizes are relative: S, M, L. A phase is finished when its "Done when" line is tr
 
 - [x] Python, JavaScript, TypeScript, Rust and C++ beside Luau, mixed as you like
 - [x] A language for new projects, and every start in all of them
+- [x] Language packs such as Rust + Luau, and your own mix
+- [x] Show key presses at once instead of one or two frames later
 - [x] Build Rust and C++ scripts from the editor, and put them into exported games
 - [x] Descriptions for code editors in every language
 - [ ] Try the descriptions in a code editor with every language
 - [ ] Build Rust and C++ scripts on a real Windows PC
+- [ ] Wait for the display before reading the keys, on Windows and X11. That saves about one more frame
 - [ ] Exchange components with the other languages as fast as with Luau
 - [ ] Leave languages out of exported games that they don't use. All of them together add about 35 MB
 

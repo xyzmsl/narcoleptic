@@ -13,7 +13,7 @@ use narcoleptic_scene::{
     Camera, CameraView, Data, Datum, Environment, MeshRenderer, PlayerCamera, SavedEntity,
     SavedScene, Scripts, Sun, Transform, Usable, write_scene,
 };
-use narcoleptic_script::{Language, write_editor_files};
+use narcoleptic_script::{Language, Pack, write_editor_files};
 use player::DEFAULT_CONTROLS;
 use server::{Spin, registry};
 
@@ -111,6 +111,16 @@ impl Start {
         }
     }
 
+    fn rename_scripts(self, text: &str, written_in: Language, pack: &Pack) -> String {
+        let mut text = text.to_owned();
+        for script in self.scripts() {
+            let now = script.file(script.language(pack));
+            let before = script.file(written_in);
+            text = text.replace(&format!("\"{before}\""), &format!("\"{now}\""));
+        }
+        text
+    }
+
     fn scenes(self, first: &str, view: CameraView) -> Vec<(String, SavedScene)> {
         let one = |scene| vec![(first.to_owned(), scene)];
         match self {
@@ -134,7 +144,7 @@ pub struct Choices {
     pub folder: PathBuf,
     pub name: String,
     pub start: Start,
-    pub language: Language,
+    pub pack: Pack,
     pub view: CameraView,
     pub players: u32,
     pub gravity: f32,
@@ -142,11 +152,10 @@ pub struct Choices {
 
 pub fn create(choices: &Choices) -> Result<()> {
     let folder = &choices.folder;
-    let project = Project {
+    let mut project = Project {
         name: choices.name.trim().to_owned(),
         players: choices.players,
         gravity: choices.gravity,
-        language: choices.language,
         sounds: Sounds {
             step: SOUNDS[0].0.into(),
             jump: SOUNDS[1].0.into(),
@@ -155,6 +164,7 @@ pub fn create(choices: &Choices) -> Result<()> {
         },
         ..Default::default()
     };
+    project.set_pack(&choices.pack);
     project.check()?;
     ensure!(folder.is_absolute(), "choose a folder for the project");
     if let Ok(mut entries) = fs::read_dir(folder)
@@ -165,8 +175,10 @@ pub fn create(choices: &Choices) -> Result<()> {
     let mut scenes = Vec::new();
     for (file, scene) in choices.start.scenes(&project.first_scene, choices.view) {
         let text = write_scene(&scene, &registry())?;
-        let ending = format!(".{}\"", choices.language.ending());
-        scenes.push((file, text.replace(".luau\"", &ending)));
+        let text = choices
+            .start
+            .rename_scripts(&text, Language::Luau, &choices.pack);
+        scenes.push((file, text));
     }
     let controls = match choices.start {
         Start::Adventure => ADVENTURE_CONTROLS,
@@ -186,13 +198,15 @@ pub fn create(choices: &Choices) -> Result<()> {
     if choices.start == Start::Adventure {
         files.extend(ADVENTURE_FILES);
     }
-    let scripts: Vec<(String, &str)> = choices
+    let scripts: Vec<(String, String)> = choices
         .start
         .scripts()
         .iter()
         .map(|script| {
-            let file = format!("scripts/{}.{}", script.name, choices.language.ending());
-            (file, script.text(choices.language))
+            let language = script.language(&choices.pack);
+            let text = script.text(language);
+            let text = choices.start.rename_scripts(text, language, &choices.pack);
+            (script.file(language), text)
         })
         .collect();
     files.extend(
@@ -215,7 +229,7 @@ fn write(path: &Path, contents: &[u8]) -> Result<()> {
     fs::write(path, contents).with_context(|| format!("could not save {}", path.display()))
 }
 
-pub fn refresh_types(folder: &Path, language: Language, scripts: &[String]) {
+pub fn refresh_types(folder: &Path, pack: &Pack, scripts: &[String]) {
     if !folder.join(PROJECT_FILE).exists() {
         return;
     }
@@ -223,7 +237,7 @@ pub fn refresh_types(folder: &Path, language: Language, scripts: &[String]) {
         .iter()
         .filter_map(|file| Language::of(file))
         .collect();
-    languages.insert(language);
+    languages.extend(pack.languages());
     if let Err(error) = write_editor_files(folder, &registry(), &languages) {
         log::warn!("{error}");
     }

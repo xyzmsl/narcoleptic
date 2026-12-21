@@ -21,6 +21,7 @@ fn placed(transform: Mat4) -> GlobalTransform {
     GlobalTransform {
         previous: current,
         current,
+        shift: None,
     }
 }
 

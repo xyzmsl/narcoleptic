@@ -7,12 +7,18 @@ use crate::{Parent, Transform};
 pub struct GlobalTransform {
     pub previous: Affine3A,
     pub current: Affine3A,
+    pub shift: Option<Affine3A>,
 }
 
 impl Component for GlobalTransform {}
 
 impl GlobalTransform {
     pub fn at(&self, alpha: f32) -> Affine3A {
+        let place = self.between(alpha);
+        self.shift.map_or(place, |shift| shift * place)
+    }
+
+    pub fn between(&self, alpha: f32) -> Affine3A {
         if alpha >= 1.0 || self.previous == self.current {
             return self.current;
         }
@@ -95,11 +101,13 @@ pub fn update_transforms(world: &mut World) {
         if let Some(mut global) = world.get_mut::<GlobalTransform>(node.entity) {
             global.previous = global.current;
             global.current = current;
+            global.shift = None;
             continue;
         }
         let global = GlobalTransform {
             previous: current,
             current,
+            shift: None,
         };
         world.insert(node.entity, global);
     }

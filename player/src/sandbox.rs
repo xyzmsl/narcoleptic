@@ -13,11 +13,13 @@ use narcoleptic_audio::{Audio, Bus};
 use narcoleptic_ecs::{Entity, Registry, World};
 use narcoleptic_net::{Client, PlayerInput, Stats, Status};
 use narcoleptic_physics::{
-    Actions, Cast, Character, CharacterMotion, MOST_BUTTONS, MOST_STICKS, PlayerIntent,
+    Actions, Cast, Character, CharacterMotion, MOST_BUTTONS, MOST_STICKS, Paused, PlayerIntent,
 };
 use narcoleptic_project::Project;
 use narcoleptic_render::{Camera, Frame};
-use narcoleptic_runtime::{Controls, FlyCamera, Game, Input, Mouse, STEEPEST_PITCH, egui};
+use narcoleptic_runtime::{
+    Controls, FlyCamera, Game, Input, Mouse, STEEPEST_PITCH, TICK_RATE, egui,
+};
 use narcoleptic_scene::{
     CameraView, GlobalTransform, Hidden, LooksAt, Parent, PlayerCamera, Scripts, Transform, Usable,
     update_transforms, world_transform,
@@ -35,6 +37,7 @@ const TICKS_BETWEEN_LOOKS: u32 = 60;
 const EARLY_JUMP: f32 = 0.12;
 const STRIDE: f32 = 1.9;
 const NEAR: f32 = 0.05;
+const STEP_FADE: f32 = 0.8;
 const MESSAGE_PATIENCE: u32 = 120;
 const MOST_WAITING: usize = 256;
 const SETTLING: u32 = 60;
@@ -73,6 +76,7 @@ pub struct Sandbox {
     waiting: Vec<(u32, Message)>,
     hands: Hands,
     aim: Aim,
+    guided: bool,
     rig: Rig,
     shown: View,
     view: CameraView,
@@ -105,6 +109,7 @@ struct Hands {
     pitch: f32,
     held: u32,
     pressed: u32,
+    fresh: u32,
     blocked: u32,
     sticks: Vec<Vec2>,
     look: Vec2,
@@ -115,6 +120,7 @@ struct Hands {
 struct Player {
     entity: Entity,
     step: [f32; 2],
+    climb: Option<f32>,
 }
 
 struct Walker {
@@ -176,6 +182,7 @@ impl Sandbox {
             waiting: Vec::new(),
             hands: Hands::default(),
             aim: Aim::default(),
+            guided: false,
             rig: Rig::default(),
             shown: fly_view(&fly_camera),
             view: CameraView::FirstPerson,
@@ -377,7 +384,9 @@ impl Sandbox {
     }
 
     fn take_aim(&mut self, world: &World) {
-        let Some((yaw, pitch)) = self.scripts.take_aim() else {
+        let aim = self.scripts.take_aim();
+        self.guided = aim.is_some();
+        let Some((yaw, pitch)) = aim else {
             return;
         };
         let pitch = pitch.clamp(-STEEPEST_PITCH, STEEPEST_PITCH);
@@ -418,6 +427,7 @@ impl Sandbox {
             self.player = found.map(|entity| Player {
                 entity,
                 step: [0.0; 2],
+                climb: None,
             });
             self.rig = Rig::default();
             if let Some(entity) = found {
@@ -443,11 +453,11 @@ impl Sandbox {
         }
     }
 
-    fn input(&mut self, world: &World, dt: f32) -> PlayerInput {
-        let hands = &mut self.hands;
+    fn next_input(&self, world: &World) -> PlayerInput {
+        let hands = &self.hands;
         let mut input = PlayerInput {
             held: hands.held,
-            pressed: std::mem::take(&mut hands.pressed),
+            pressed: hands.pressed,
             heading: self.aim.heading,
             yaw: self.aim.yaw,
             pitch: self.aim.pitch,
@@ -465,15 +475,69 @@ impl Sandbox {
                     .any(|file| Side::of(file) == Side::Movement)
             })
         });
-        if let Some(jump) = self.actions.button("jump").filter(|_| !scripted) {
-            if input.pressed & 1 << jump != 0 {
-                hands.jump = EARLY_JUMP;
-            } else if hands.jump > 0.0 {
-                input.pressed |= 1 << jump;
-            }
-            hands.jump -= dt;
+        if let Some(jump) = self.actions.button("jump").filter(|_| !scripted)
+            && hands.jump > 0.0
+        {
+            input.pressed |= 1 << jump;
         }
         input
+    }
+
+    fn input(&mut self, world: &World, dt: f32) -> PlayerInput {
+        if let Some(jump) = self.actions.button("jump")
+            && self.hands.pressed & 1 << jump != 0
+        {
+            self.hands.jump = EARLY_JUMP;
+        }
+        let input = self.next_input(world);
+        self.hands.pressed = 0;
+        self.hands.jump -= dt;
+        input
+    }
+
+    fn look_ahead(&mut self, world: &World, alpha: f32) {
+        let flying = self.flying;
+        let Some(entity) = self.player().filter(|_| !flying) else {
+            return;
+        };
+        let input = self.next_input(world);
+        let ahead = self.client.ahead(input, alpha / TICK_RATE as f32);
+        let Some(player) = &mut self.player else {
+            return;
+        };
+        player.climb = None;
+        let Some(ahead) = ahead.filter(|_| !world.has::<Paused>(entity)) else {
+            return;
+        };
+        let (Some(place), Some(global)) = (
+            world.get::<Transform>(entity).map(|place| *place),
+            world.get::<GlobalTransform>(entity).map(|global| *global),
+        ) else {
+            return;
+        };
+        let stood = world
+            .get::<CharacterMotion>(entity)
+            .is_some_and(|motion| motion.grounded);
+        let climbs = stood && ahead.motion.grounded;
+        player.climb = Some(if climbs {
+            ahead.feet.y - place.translation.y
+        } else {
+            0.0
+        });
+        let now = Transform {
+            translation: ahead.feet,
+            rotation: ahead.rotation,
+            ..place
+        };
+        let shift = now.to_affine() * global.between(alpha).inverse();
+        let mut parts = vec![entity];
+        world.each::<&Parent>(|part, _| parts.push(part));
+        parts.retain(|&part| belongs_to(world, part, entity));
+        for part in parts {
+            if let Some(mut global) = world.get_mut::<GlobalTransform>(part) {
+                global.shift = Some(shift);
+            }
+        }
     }
 
     pub fn show(&mut self, world: &mut World, alpha: f32, dt: f32) {
@@ -573,7 +637,7 @@ impl Sandbox {
                 sound = Some((&sounds.land, (speed / 10.0).clamp(0.1, 1.0)));
             }
             if let Some(player) = player {
-                player.step = [player.step[1], player.step[1] * 0.8 - climbed];
+                player.step = [player.step[1], player.step[1] * STEP_FADE - climbed];
                 if old.motion.grounded && motion.velocity.y > 0.5 {
                     self.hands.jump = 0.0;
                 }
@@ -727,7 +791,11 @@ fn eyes_of(world: &World, player: &Player, alpha: f32) -> Option<Vec3> {
     let character = world.get::<Character>(player.entity)?;
     let place = world.get::<GlobalTransform>(player.entity)?;
     let [before, after] = player.step;
-    let height = character.eye_height() + before + (after - before) * alpha;
+    let step = match player.climb {
+        Some(climb) => after * STEP_FADE.powf(alpha) - climb,
+        None => before + (after - before) * alpha,
+    };
+    let height = character.eye_height() + step;
     Some(Vec3::from(place.at(alpha).translation) + Vec3::Y * height)
 }
 
@@ -740,7 +808,7 @@ fn belongs_to(world: &World, entity: Entity, owner: Entity) -> bool {
 }
 
 impl Sandbox {
-    fn read_controls(&mut self, input: &Input, dt: f32, menu: bool, used_pointer: bool) -> u32 {
+    fn read_controls(&mut self, input: &Input, dt: f32, menu: bool, used_pointer: bool) {
         let mut held = 0;
         let mut pressed = 0;
         for (i, name) in self.actions.buttons.iter().enumerate() {
@@ -753,8 +821,9 @@ impl Sandbox {
             hands.blocked = held | pressed;
             hands.held = 0;
             hands.pressed = 0;
+            hands.fresh = 0;
             hands.look = Vec2::ZERO;
-            return 0;
+            return;
         }
         if used_pointer {
             hands.blocked |= pressed;
@@ -763,6 +832,7 @@ impl Sandbox {
         hands.blocked &= held;
         hands.held = held & !hands.blocked;
         hands.pressed |= pressed;
+        hands.fresh |= pressed;
         let sticks = self.actions.sticks.iter();
         hands
             .sticks
@@ -770,10 +840,17 @@ impl Sandbox {
         hands.look = self.controls.stick(input, "look");
         if self.player.is_some() && !self.flying {
             let turn = self.controls.look(input, dt);
+            let pitch = (hands.pitch + turn.y).clamp(-STEEPEST_PITCH, STEEPEST_PITCH);
+            let looks = matches!(self.view, CameraView::FirstPerson | CameraView::ThirdPerson);
+            if looks && !self.guided {
+                self.aim.heading -= turn.x;
+                self.aim.yaw -= turn.x;
+                self.aim.pitch =
+                    (self.aim.pitch + pitch - hands.pitch).clamp(-STEEPEST_PITCH, STEEPEST_PITCH);
+            }
             hands.yaw -= turn.x;
-            hands.pitch = (hands.pitch + turn.y).clamp(-STEEPEST_PITCH, STEEPEST_PITCH);
+            hands.pitch = pitch;
         }
-        pressed
     }
 
     fn play_sounds(&mut self, world: &World) {
@@ -806,8 +883,7 @@ impl Game for Sandbox {
         self.advance(world, dt, true);
     }
 
-    fn update(&mut self, world: &mut World, dt: f32, alpha: f32, input: &Input) {
-        self.alpha = alpha;
+    fn take_input(&mut self, world: &mut World, dt: f32, input: &Input) {
         let pointer = input
             .pointer()
             .map(|at| egui::pos2(at.x, at.y) / self.pixels_per_point)
@@ -830,17 +906,22 @@ impl Game for Sandbox {
             }
             self.flying = !self.flying;
         }
-        let pressed = self.read_controls(input, dt, menu, handled.used_pointer);
+        self.read_controls(input, dt, menu, handled.used_pointer);
         self.hands.pointer = pointer
             .filter(|_| !menu)
             .map(|at| pointer_place(self.screen, at));
         if !menu && (self.flying || self.player.is_none()) {
             self.fly_camera.update(dt, input, &self.controls);
         }
+    }
+
+    fn update(&mut self, world: &mut World, dt: f32, alpha: f32) {
+        self.alpha = alpha;
+        self.look_ahead(world, alpha);
         self.show(world, alpha, dt);
         let mut now = PlayerInput {
             held: self.hands.held,
-            pressed,
+            pressed: std::mem::take(&mut self.hands.fresh),
             heading: self.aim.heading,
             yaw: self.aim.yaw,
             pitch: self.aim.pitch,

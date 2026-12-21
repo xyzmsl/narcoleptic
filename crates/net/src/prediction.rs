@@ -8,6 +8,7 @@ use narcoleptic_physics::{Actions, Body, BuiltIn, Movement, Physics, PlayerInput
 const MOST_WAITING: usize = 120;
 const TELEPORT: f32 = 2.0;
 const FADE: f32 = 0.85;
+const SHORTEST_STEP: f32 = 0.0005;
 
 pub struct Prediction {
     pub physics: Rc<RefCell<Physics>>,
@@ -103,9 +104,31 @@ impl Prediction {
         }
         self.offset *= FADE;
         self.last = Some(body.clone());
-        Some(Body {
+        Some(self.shifted(body))
+    }
+
+    pub fn ahead(
+        &mut self,
+        world: &mut World,
+        player: Entity,
+        input: PlayerInput,
+        dt: f32,
+    ) -> Option<Body> {
+        let mut body = self.last.clone()?;
+        if dt >= SHORTEST_STEP {
+            let intent =
+                PlayerIntent::from_player(self.actions.clone(), input).watched_by(world, player);
+            let steered = self.movement.steer(world, player, &mut body, &intent, dt);
+            let mut physics = self.physics.borrow_mut();
+            physics.advance(player, &mut body, &intent, steered, dt);
+        }
+        Some(self.shifted(body))
+    }
+
+    fn shifted(&self, body: Body) -> Body {
+        Body {
             feet: body.feet + self.offset,
             ..body
-        })
+        }
     }
 }

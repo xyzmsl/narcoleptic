@@ -12,13 +12,13 @@ A project is a folder with everything that belongs to a game:
 
 | | |
 |---|---|
-| `project.ron` | The settings: name, first scene, language, number of players, gravity and so on |
+| `project.ron` | The settings: name, first scene, languages, number of players, gravity and so on |
 | `controls.ron` | Keys and gamepad buttons |
 | `*.scene.ron` | The levels. They have to be directly in the project's folder |
 | `*.glb`, `scripts`, `sounds` | Models, scripts and sounds. You can sort models and sounds into folders |
 | `.cooked`, `.narcoleptic` | Made by the engine. You can delete them at any time |
 
-What you choose for a new project only fills in the settings. The language decides what its first scripts are written in, and you can [mix languages](languages.md) later. Change them with **Project → Settings**. Choices for 2D and for different looks will appear there when the engine supports them.
+What you choose for a new project only fills in the settings. The languages decide what its first scripts are written in. You can take one, a pack such as Rust + Luau, or [your own mix](languages.md#language-packs). Change them with **Project → Settings**. Choices for 2D and for different looks will appear there when the engine supports them.
 
 The same window is where you add and remove the actions of the game, such as `dash` or `bag`, and choose their keys and gamepad buttons. [Scripts](scripting.md#controls) ask for them by name.
 
@@ -72,4 +72,5 @@ If several objects are selected, they move, rotate and scale together, but **Pro
 - Scripts are written in your own code editor. Double-click a script to open it. While playing, changes to it apply at once. [Rust and C++](languages.md#building-rust-and-c) need a few seconds.
 - Scene files stay readable text. The editor leaves out values that are at their default, and doesn't keep comments.
 - If another program changes the scene file, the editor asks before replacing it.
+- While you edit, no game and no server runs. **Play** with one player runs everything inside the editor, without a network connection. Only with two or more players does the editor open a connection, on your own computer.
 - If the game crashes while you play, the editor keeps running and your scene is safe.

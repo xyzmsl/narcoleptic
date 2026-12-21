@@ -32,7 +32,9 @@ pub trait Game {
 
     fn tick(&mut self, world: &mut World, dt: f32);
 
-    fn update(&mut self, world: &mut World, dt: f32, alpha: f32, input: &Input);
+    fn take_input(&mut self, world: &mut World, dt: f32, input: &Input);
+
+    fn update(&mut self, world: &mut World, dt: f32, alpha: f32);
 
     fn frame(&self, world: &World, alpha: f32) -> Frame;
 

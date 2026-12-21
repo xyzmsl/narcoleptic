@@ -13,13 +13,13 @@ use narcoleptic_runtime::{
     egui::{self, RichText, Ui},
 };
 use narcoleptic_scene::CameraView;
-use narcoleptic_script::Language;
+use narcoleptic_script::{Language, Pack};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Editor,
     export::file_name,
-    forms::{ERROR, grid, number, row},
+    forms::{ERROR, choose_languages, grid, number, row},
     launch::FolderPicker,
     projects::{Choices, Start, create},
 };
@@ -68,7 +68,8 @@ struct NewProject {
     name: String,
     parent: String,
     start: Start,
-    language: Language,
+    pack: Pack,
+    own_mix: bool,
     view: CameraView,
     players: u32,
     gravity: f32,
@@ -209,7 +210,8 @@ impl Shell {
                         name: "My game".into(),
                         parent: self.projects.display().to_string(),
                         start: Start::Basic,
-                        language: Language::Luau,
+                        pack: Pack::default(),
+                        own_mix: false,
                         view: CameraView::FirstPerson,
                         players: 4,
                         gravity: Project::default().gravity,
@@ -280,16 +282,8 @@ impl Shell {
                     }
                 });
                 ui.end_row();
-                ui.label("Language");
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        for language in Language::ALL {
-                            ui.selectable_value(&mut new.language, language, language.name());
-                        }
-                    });
-                    ui.weak(new.language.about());
-                    ui.weak("Every script can have its own language, so you can mix them.");
-                });
+                ui.label("Languages");
+                ui.vertical(|ui| choose_pack(ui, &mut new.pack, &mut new.own_mix));
                 ui.end_row();
                 let hint = "Where players see the game from";
                 row(ui, "Camera", hint, |ui| {
@@ -323,7 +317,7 @@ impl Shell {
                         folder: folder.clone(),
                         name: new.name.clone(),
                         start: new.start,
-                        language: new.language,
+                        pack: new.pack.clone(),
                         view: new.view,
                         players: new.players,
                         gravity: new.gravity,
@@ -378,6 +372,36 @@ impl Shell {
     }
 }
 
+fn choose_pack(ui: &mut Ui, pack: &mut Pack, own_mix: &mut bool) {
+    let mut offer = |ui: &mut Ui, offered: Pack, name: String| {
+        let chosen = !*own_mix && *pack == offered;
+        if ui.selectable_label(chosen, name).clicked() {
+            *pack = offered;
+            *own_mix = false;
+        }
+    };
+    ui.horizontal(|ui| {
+        for language in Language::ALL {
+            offer(ui, language.into(), language.name().to_owned());
+        }
+    });
+    for pairs in Pack::PAIRS.chunks(3) {
+        ui.horizontal(|ui| {
+            for &(world, rules) in pairs {
+                let name = format!("{} + {}", world.name(), rules.name());
+                offer(ui, Pack::pair(world, rules), name);
+            }
+        });
+    }
+    if ui.selectable_label(*own_mix, "Your own mix").clicked() {
+        *own_mix = true;
+    }
+    if *own_mix {
+        choose_languages(ui, pack);
+    }
+    ui.weak(pack.about());
+}
+
 impl Game for Shell {
     fn assets(&self) -> Rc<Assets> {
         match &self.editor {
@@ -392,9 +416,15 @@ impl Game for Shell {
         }
     }
 
-    fn update(&mut self, world: &mut World, dt: f32, alpha: f32, input: &Input) {
+    fn take_input(&mut self, world: &mut World, dt: f32, input: &Input) {
         if let Some(editor) = &mut self.editor {
-            editor.update(world, dt, alpha, input);
+            editor.take_input(world, dt, input);
+        }
+    }
+
+    fn update(&mut self, world: &mut World, dt: f32, alpha: f32) {
+        if let Some(editor) = &mut self.editor {
+            editor.update(world, dt, alpha);
         }
     }
 

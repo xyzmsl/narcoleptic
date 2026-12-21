@@ -22,7 +22,7 @@ use narcoleptic_runtime::{
     },
 };
 use narcoleptic_scene::{save_scene_text, scene_of, spawn_model, spawn_scene};
-use narcoleptic_script::{Builder, Language, Side};
+use narcoleptic_script::{Builder, Language, Part, Side};
 use player::{DEFAULT_CONTROLS, Line, Sandbox, Solo, load_controls, play_alone, starting_camera};
 use server::{GameServer, registry, saves_folder};
 
@@ -203,7 +203,7 @@ impl Editor {
     }
 
     fn refresh_types(&self) {
-        refresh_types(&self.folder, self.project.language, &self.files.scripts);
+        refresh_types(&self.folder, &self.project.pack(), &self.files.scripts);
     }
 
     fn has_compiled_scripts(&self) -> bool {
@@ -946,7 +946,7 @@ impl Editor {
         self.dialog = Some(Dialog::NewScript {
             name: String::new(),
             side: Side::Server,
-            language: self.project.language,
+            language: self.project.pack().language(Part::Rules),
             onto,
         });
     }
@@ -1252,12 +1252,17 @@ impl Editor {
                     if ui.memory(|memory| memory.focused().is_none()) {
                         edit.request_focus();
                     }
+                    let pack = self.project.pack();
+                    let before = side;
                     for (choice, text) in [
                         (Side::Server, "Server: what happens in the game"),
                         (Side::Client, "Client: what one player sees"),
                         (Side::Movement, "Movement: how a character moves"),
                     ] {
                         ui.radio_value(&mut side, choice, text);
+                    }
+                    if side != before && language == pack.language(Part::of(before)) {
+                        language = pack.language(Part::of(side));
                     }
                     ui.horizontal(|ui| {
                         ui.label("Language");
@@ -1522,19 +1527,23 @@ impl Game for Editor {
         self.guard(|game| game.tick(world, dt));
     }
 
-    fn update(&mut self, world: &mut World, dt: f32, alpha: f32, input: &Input) {
+    fn update(&mut self, world: &mut World, dt: f32, alpha: f32) {
+        let quits = self.guard(|game| {
+            game.update(world, dt, alpha);
+            game.wants_to_close()
+        });
+        if quits == Some(true) {
+            self.stop();
+        }
+    }
+
+    fn take_input(&mut self, world: &mut World, dt: f32, input: &Input) {
         self.looking = false;
         if let Some(form) = &mut self.settings {
             return form.take_input(input);
         }
         if self.playing.is_some() {
-            let quits = self.guard(|game| {
-                game.update(world, dt, alpha, input);
-                game.wants_to_close()
-            });
-            if quits == Some(true) {
-                self.stop();
-            }
+            self.guard(|game| game.take_input(world, dt, input));
             return;
         }
         let Some(camera) = &mut self.camera else {
