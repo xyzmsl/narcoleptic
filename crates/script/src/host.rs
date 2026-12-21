@@ -8,12 +8,17 @@ use std::{
 };
 
 use glam::{Quat, Vec3};
-use mlua::{Error, Lua, Result, Table, Value};
 use narcoleptic_assets::Assets;
 use narcoleptic_ecs::{ComponentInfo, Entity, Registry, World};
-use narcoleptic_physics::{History, Past, Physics, PlayerIntent, SEEN_STEPS};
+use narcoleptic_physics::{Body, History, Past, Physics, PlayerIntent, SEEN_STEPS};
 
-use crate::{api::Handle, note::Note, ui::Panel};
+use crate::{
+    language::Language,
+    note::Note,
+    problem::{Result, problem},
+    ui::Panel,
+    var::Var,
+};
 
 const LONGEST_REWIND: f64 = 30.0;
 
@@ -26,9 +31,10 @@ pub enum Side {
 
 impl Side {
     pub fn of(file: &str) -> Self {
-        if file.ends_with(".client.luau") {
+        let name = file.rsplit_once('.').map_or(file, |(name, _)| name);
+        if name.ends_with(".client") {
             Self::Client
-        } else if file.ends_with(".move.luau") {
+        } else if name.ends_with(".move") {
             Self::Movement
         } else {
             Self::Server
@@ -102,9 +108,10 @@ pub struct Host {
     pub level: RefCell<Option<String>>,
     pub quits: Cell<bool>,
     pub saves: RefCell<Option<PathBuf>>,
-    pub files: RefCell<BTreeMap<String, Stamp>>,
-    pub modules: RefCell<BTreeMap<String, Option<Value>>>,
-    pub handles: RefCell<Option<Table>>,
+    pub files: RefCell<BTreeMap<String, (Language, Stamp)>>,
+    pub memory: RefCell<BTreeMap<String, Var>>,
+    pub language: Cell<Language>,
+    pub body: RefCell<Body>,
 }
 
 impl Host {
@@ -140,20 +147,15 @@ impl Host {
             quits: Cell::default(),
             saves: RefCell::default(),
             files: RefCell::default(),
-            modules: RefCell::default(),
-            handles: RefCell::default(),
+            memory: RefCell::default(),
+            language: Cell::default(),
+            body: RefCell::default(),
         }
-    }
-
-    pub fn of(lua: &Lua) -> Result<Rc<Self>> {
-        lua.app_data_ref::<Rc<Self>>()
-            .map(|host| host.clone())
-            .ok_or_else(|| Error::runtime("this is not available here"))
     }
 
     pub fn physics(&self) -> Result<Rc<RefCell<Physics>>> {
         let physics = self.physics.borrow().clone();
-        let physics = physics.ok_or_else(|| Error::runtime("there is no physics here"))?;
+        let physics = physics.ok_or_else(|| problem("there is no physics here"))?;
         if self.side == Side::Client && self.stale.replace(false) {
             physics
                 .borrow_mut()
@@ -174,92 +176,72 @@ impl Host {
         self.registry
             .get(name)
             .copied()
-            .ok_or_else(|| Error::runtime(format!("there is no component called {name}")))
+            .ok_or_else(|| problem(format!("there is no component called {name}")))
     }
 
     pub fn check(&self, entity: Entity) -> Result<()> {
         if self.world.borrow().contains(entity) {
             Ok(())
         } else {
-            Err(Error::runtime("this entity is gone"))
+            Err(problem("this entity is gone"))
         }
     }
 
     pub fn check_change(&self, entity: Entity) -> Result<()> {
         self.check(entity)?;
         if self.side == Side::Movement {
-            return Err(Error::runtime(
+            return Err(problem(
                 "movement scripts can't change the world, only self.velocity, self.rotation and \
                  self.state",
             ));
         }
         if self.side == Side::Client && !self.created.borrow().contains(&entity) {
-            return Err(Error::runtime(
+            return Err(problem(
                 "this entity belongs to the server. Client scripts can only change what they created",
             ));
         }
         Ok(())
     }
 
-    pub fn handle(&self, lua: &Lua, entity: Entity) -> Result<Value> {
-        if entity == Entity::NONE {
-            return Ok(Value::Nil);
-        }
-        let handles = self.handles.borrow();
-        let Some(handles) = &*handles else {
-            return Err(Error::runtime("this is not available here"));
-        };
-        let known: Value = handles.raw_get(entity.index())?;
-        if let Value::UserData(data) = &known
-            && data.borrow::<Handle>().is_ok_and(|known| known.0 == entity)
-        {
-            return Ok(known);
-        }
-        let new = Value::UserData(lua.create_userdata(Handle(entity))?);
-        handles.raw_set(entity.index(), new.clone())?;
-        Ok(new)
+    pub fn watch_file(&self, file: &str) -> Result<PathBuf> {
+        let path = self
+            .assets
+            .path(file)
+            .map_err(|error| problem(error.to_string()))?;
+        self.files.borrow_mut().insert(
+            file.to_owned(),
+            (self.language.get().engine(), stamp(&path)),
+        );
+        Ok(path)
     }
 
-    pub fn run_file(&self, lua: &Lua, file: &str) -> Result<Value> {
-        let path = self.assets.path(file).map_err(Error::external)?;
-        self.files
-            .borrow_mut()
-            .insert(file.to_owned(), stamp(&path));
-        let text = fs::read_to_string(&path)
-            .map_err(|error| Error::runtime(format!("could not read {file}: {error}")))?;
-        let environment = lua.create_table()?;
-        let inherit = lua.create_table()?;
-        inherit.raw_set("__index", lua.globals())?;
-        environment.set_metatable(Some(inherit))?;
-        lua.load(text)
-            .set_name(format!("={file}"))
-            .set_environment(environment)
-            .eval()
+    pub fn read_file(&self, file: &str) -> Result<String> {
+        let path = self.watch_file(file)?;
+        fs::read_to_string(&path)
+            .map_err(|error| problem(format!("could not read {file}: {error}")))
     }
 
-    pub fn require(&self, lua: &Lua, name: &str) -> Result<Value> {
-        let file = format!("{}.luau", name.strip_suffix(".luau").unwrap_or(name));
-        match self.modules.borrow().get(&file) {
-            Some(Some(module)) => return Ok(module.clone()),
-            Some(None) => {
-                return Err(Error::runtime(format!("{file} requires itself")));
-            }
-            None => {}
-        }
-        self.modules.borrow_mut().insert(file.clone(), None);
-        let module = self.run_file(lua, &file);
-        match &module {
-            Ok(value) => self.modules.borrow_mut().insert(file, Some(value.clone())),
-            Err(_) => self.modules.borrow_mut().remove(&file).flatten().map(Some),
-        };
-        module
+    pub fn is_there(&self, entity: Entity) -> bool {
+        self.world.borrow().contains(entity)
     }
 
-    pub fn files_changed(&self) -> bool {
-        self.files.borrow().iter().any(|(file, known)| {
+    pub fn from_note(&self, note: &Note) -> Var {
+        Var::from_note(note, &|entity| self.is_there(entity))
+    }
+
+    pub fn changed(&self) -> BTreeSet<Language> {
+        let files = self.files.borrow();
+        let changed = files.iter().filter(|(file, (_, known))| {
             let now = self.assets.path(file).ok().and_then(|path| stamp(&path));
             now != *known
-        })
+        });
+        changed.map(|(_, (language, _))| *language).collect()
+    }
+
+    pub fn forget_files(&self, of: &BTreeSet<Language>) {
+        self.files
+            .borrow_mut()
+            .retain(|_, (language, _)| !of.contains(language));
     }
 }
 

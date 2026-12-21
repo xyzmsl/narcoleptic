@@ -6,7 +6,7 @@ members = ["crates/project", "crates/assets", "crates/core", "crates/ecs", "crat
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.96"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/xyzmsl/narcoleptic"
 publish = false
@@ -32,6 +32,14 @@ winit = { version = "0.30.13", features = ["serde"] }
 gilrs = { version = "0.11", features = ["serde-serialize"] }
 rapier3d = "0.36"
 mlua = { version = "0.12", features = ["luau"] }
+rquickjs = { version = "0.15", default-features = false, features = ["loader", "std"] }
+rustpython-vm = { version = "=0.6.0", default-features = false, features = ["compiler"] }
+rustpython-ruff_python_parser = "=0.16.5"
+rustpython-host_env = { version = "=0.6.0", features = ["ctypes"] }
+windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography"] }
+swc_common = "28"
+swc_ts_fast_strip = "62"
+wasmtime = { version = "51", default-features = false, features = ["addr2line", "cranelift", "runtime", "std"] }
 kira = { version = "0.12", default-features = false, features = ["cpal", "ogg", "vorbis", "wav", "pcm"] }
 egui = { version = "0.38", features = ["default_fonts", "monochrome_emoji_fonts"] }
 egui_dock = { version = "0.23", default-features = false }

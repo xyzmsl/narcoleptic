@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, fmt::Write};
 
 use narcoleptic_ecs::{Registry, Shape};
 
-use crate::convert::is_plain;
+use crate::var::is_plain;
 
 const CLASSES: &str = "\
 declare class Rotation

@@ -1,18 +1,20 @@
+use std::collections::BTreeSet;
+
 use glam::Vec3;
-use mlua::{Error, Function, Lua, MultiValue, Result, Table, Value as Script};
 use narcoleptic_ecs::Entity;
 
 use crate::{
-    api::Handle,
-    convert::{from_vector, unknown},
     host::{Host, Key, Side},
+    language::Language,
+    problem::{Result, problem, unknown},
+    var::{Call, Var},
 };
 
 const DEEPEST: usize = 24;
 const MOST_ELEMENTS: usize = 2000;
 const MOST_PANELS: usize = 200;
 const LONGEST_TEXT: usize = 4000;
-const KINDS: [&str; 10] = [
+pub const KINDS: [&str; 10] = [
     "column", "row", "grid", "stack", "text", "button", "bar", "image", "space", "slider",
 ];
 const STYLES: [&str; 13] = [
@@ -46,13 +48,14 @@ const PLACES: [(&str, [f32; 2]); 9] = [
 #[derive(Debug, Clone, PartialEq)]
 pub struct Panel {
     pub owner: Option<Key>,
+    pub language: Language,
     pub element: Element,
     pub at: [f32; 2],
     pub over: Option<Entity>,
     pub offset: Vec3,
     pub margin: f32,
     pub menu: bool,
-    pub cancelled: Option<Function>,
+    pub cancelled: Option<Call>,
     pub dim: f32,
     pub order: u32,
 }
@@ -71,11 +74,11 @@ pub enum Kind {
     Grid(usize),
     Stack,
     Text(String),
-    Button(Function),
+    Button(Call),
     Bar(f32),
     Image(String),
     Space,
-    Slider(f32, Function),
+    Slider(f32, Call),
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -108,7 +111,25 @@ pub enum UiChange {
     Cancelled,
 }
 
+impl Panel {
+    pub(crate) fn functions(&self, found: &mut BTreeSet<u32>) {
+        if let Some(Call::Other(id)) = self.cancelled {
+            found.insert(id);
+        }
+        self.element.functions(found);
+    }
+}
+
 impl Element {
+    fn functions(&self, found: &mut BTreeSet<u32>) {
+        if let Kind::Button(Call::Other(id)) | Kind::Slider(_, Call::Other(id)) = self.kind {
+            found.insert(id);
+        }
+        for child in &self.children {
+            child.functions(found);
+        }
+    }
+
     pub fn find(&self, path: &[usize]) -> Option<&Self> {
         match path {
             [] => Some(self),
@@ -117,71 +138,27 @@ impl Element {
     }
 }
 
-pub fn install(lua: &Lua) -> Result<Table> {
-    let table = lua.create_table()?;
-    for kind in KINDS {
-        let make = lua.create_function(move |lua, arguments: MultiValue| {
-            let mut arguments = arguments.into_iter();
-            let element = lua.create_table()?;
-            element.raw_set("kind", kind)?;
-            match kind {
-                "column" | "row" | "grid" | "stack" => {}
-                "button" | "slider" => {
-                    element.raw_set("value", arguments.next())?;
-                    let name = if kind == "button" {
-                        "clicked"
-                    } else {
-                        "changed"
-                    };
-                    element.raw_set(name, arguments.next())?;
-                }
-                _ => element.raw_set("value", arguments.next())?,
-            }
-            match arguments.next() {
-                None | Some(Script::Nil) => {}
-                Some(Script::Table(more)) => {
-                    for pair in more.pairs::<Script, Script>() {
-                        let (key, value) = pair?;
-                        element.raw_set(key, value)?;
-                    }
-                }
-                Some(other) => {
-                    return Err(Error::runtime(format!(
-                        "ui.{kind} expected a table, found {}",
-                        other.type_name()
-                    )));
-                }
-            }
-            Ok(element)
-        })?;
-        table.raw_set(kind, make)?;
-    }
-    table.raw_set("show", lua.create_function(show)?)?;
-    table.raw_set(
-        "hide",
-        lua.create_function(|lua, name: String| {
-            client(lua)?.panels.borrow_mut().remove(&name);
-            Ok(())
-        })?,
-    )?;
-    Ok(table)
+pub fn hide(host: &Host, name: &str) -> Result<()> {
+    client(host)?;
+    host.panels.borrow_mut().remove(name);
+    Ok(())
 }
 
-fn client(lua: &Lua) -> Result<std::rc::Rc<Host>> {
-    let host = Host::of(lua)?;
+fn client(host: &Host) -> Result<()> {
     if host.side == Side::Client {
-        Ok(host)
+        Ok(())
     } else {
-        Err(Error::runtime("only client scripts have a screen"))
+        Err(problem("only client scripts have a screen"))
     }
 }
 
-fn show(lua: &Lua, (name, element, options): (String, Table, Option<Table>)) -> Result<()> {
-    let host = client(lua)?;
+pub fn show(host: &Host, name: &str, element: &Var, options: &Var) -> Result<()> {
+    client(host)?;
     let mut left = MOST_ELEMENTS;
     let mut panel = Panel {
         owner: host.running.borrow().clone(),
-        element: read(&element, DEEPEST, &mut left)?,
+        language: host.language.get(),
+        element: read(element, DEEPEST, &mut left)?,
         at: [0.5, 0.5],
         over: None,
         offset: Vec3::ZERO,
@@ -191,83 +168,84 @@ fn show(lua: &Lua, (name, element, options): (String, Table, Option<Table>)) -> 
         dim: 0.0,
         order: 0,
     };
-    for pair in options.iter().flat_map(Table::pairs::<String, Script>) {
-        let (key, value) = pair?;
+    let options = match options {
+        Var::Nil => None,
+        options => Some(options.table()?),
+    };
+    for (key, value) in options.into_iter().flatten() {
         match key.as_str() {
             "at" => {
-                let Script::String(place) = &value else {
-                    return wrong(&key, "text");
-                };
-                let place = place.to_str()?;
-                let found = PLACES.iter().find(|(name, _)| *name == &*place);
+                let place = place(key, value)?;
+                let found = PLACES.iter().find(|(name, _)| *name == place);
                 let known = PLACES.map(|(name, _)| name);
-                panel.at = found.ok_or_else(|| unknown(&place, &known))?.1;
+                panel.at = found.ok_or_else(|| unknown(place, &known))?.1;
             }
-            "over" => match &value {
-                Script::UserData(data) if data.is::<Handle>() => {
-                    panel.over = Some(data.borrow::<Handle>()?.0);
-                }
-                _ => return wrong(&key, "an entity"),
+            "over" => match value {
+                Var::Entity(entity) => panel.over = Some(*entity),
+                Var::Nil => {}
+                _ => return wrong(key, "an entity"),
             },
             "offset" => match value {
-                Script::Vector(offset) => panel.offset = from_vector(offset),
-                _ => return wrong(&key, "a vector"),
+                Var::Vector(offset) => panel.offset = *offset,
+                _ => return wrong(key, "a vector"),
             },
-            "margin" => panel.margin = number(&key, &value)?,
-            "dim" => panel.dim = number(&key, &value)?.clamp(0.0, 1.0),
-            "menu" => panel.menu = value == Script::Boolean(true),
-            "cancelled" => match value {
-                Script::Function(call) => panel.cancelled = Some(call),
-                _ => return wrong(&key, "a function"),
-            },
-            _ => return Err(unknown(&key, &OPTIONS)),
+            "margin" => panel.margin = number(key, value)?,
+            "dim" => panel.dim = number(key, value)?.clamp(0.0, 1.0),
+            "menu" => panel.menu = *value == Var::Bool(true),
+            "cancelled" => {
+                if *value != Var::Nil {
+                    panel.cancelled = Some(function(key, value)?);
+                }
+            }
+            _ => return Err(unknown(key, &OPTIONS)),
         }
     }
     let mut panels = host.panels.borrow_mut();
-    if panels.len() >= MOST_PANELS && !panels.contains_key(&name) {
-        return Err(Error::runtime(format!(
+    if panels.len() >= MOST_PANELS && !panels.contains_key(name) {
+        return Err(problem(format!(
             "there are already {MOST_PANELS} things on the screen"
         )));
     }
     let newest = panels.values().map(|panel| panel.order).max();
-    let known = panels.get(&name).filter(|known| known.menu == panel.menu);
+    let known = panels.get(name).filter(|known| known.menu == panel.menu);
     panel.order = known.map_or(newest.map_or(0, |newest| newest + 1), |known| known.order);
-    panels.insert(name, panel);
+    panels.insert(name.to_owned(), panel);
     Ok(())
 }
 
-fn wrong<T>(name: &str, wanted: &str) -> Result<T> {
-    Err(Error::runtime(format!("{name} has to be {wanted}")))
-}
-
-fn number(name: &str, value: &Script) -> Result<f32> {
-    let number = match value {
-        Script::Number(number) => *number as f32,
-        Script::Integer(number) => *number as f32,
-        _ => return wrong(name, "a number"),
-    };
-    if number.is_finite() && number.abs() < 1e5 {
-        Ok(number)
-    } else {
-        wrong(name, "a usable number")
+fn place<'a>(name: &str, value: &'a Var) -> Result<&'a str> {
+    match value {
+        Var::Text(place) => Ok(place),
+        _ => wrong(name, "text"),
     }
 }
 
-fn function(name: &str, value: &Script) -> Result<Function> {
+fn wrong<T>(name: &str, wanted: &str) -> Result<T> {
+    Err(problem(format!("{name} has to be {wanted}")))
+}
+
+fn number(name: &str, value: &Var) -> Result<f32> {
     match value {
-        Script::Function(function) => Ok(function.clone()),
+        Var::Number(number) if number.is_finite() && number.abs() < 1e5 => Ok(*number as f32),
+        Var::Number(_) => wrong(name, "a usable number"),
+        _ => wrong(name, "a number"),
+    }
+}
+
+fn function(name: &str, value: &Var) -> Result<Call> {
+    match value {
+        Var::Function(call) => Ok(call.clone()),
         _ => wrong(name, "a function"),
     }
 }
 
-fn color(name: &str, value: &Script) -> Result<[f32; 4]> {
+fn color(name: &str, value: &Var) -> Result<[f32; 4]> {
     match value {
-        Script::Vector(color) => {
-            let [r, g, b] = from_vector(*color).to_array();
+        Var::Vector(color) => {
+            let [r, g, b] = color.to_array();
             Ok([r, g, b, 1.0].map(|part| part.clamp(0.0, 1.0)))
         }
-        Script::String(text) => {
-            let text = text.to_str()?;
+        Var::Text(text) => {
             let digits = text.strip_prefix('#').unwrap_or("");
             let full = if digits.len() == 6 {
                 format!("{digits}ff")
@@ -285,43 +263,45 @@ fn color(name: &str, value: &Script) -> Result<[f32; 4]> {
     }
 }
 
-fn read(table: &Table, deeper: usize, left: &mut usize) -> Result<Element> {
+fn read(element: &Var, deeper: usize, left: &mut usize) -> Result<Element> {
     *left = left
         .checked_sub(1)
-        .ok_or_else(|| Error::runtime("there are too many elements"))?;
+        .ok_or_else(|| problem("there are too many elements"))?;
     let deeper = deeper
         .checked_sub(1)
-        .ok_or_else(|| Error::runtime("the elements are nested too deeply"))?;
-    let kind: Option<String> = table.raw_get("kind")?;
-    let kind = kind.ok_or_else(|| {
-        Error::runtime("this is no element. Make one with ui.column, ui.text and so on")
-    })?;
-    let value: Script = table.raw_get("value")?;
+        .ok_or_else(|| problem("the elements are nested too deeply"))?;
+    let none = Default::default();
+    let table = match element {
+        Var::Table(table) => table,
+        _ => &none,
+    };
+    let Some(Var::Text(kind)) = table.get("kind") else {
+        return Err(problem(
+            "this is no element. Make one with ui.column, ui.text and so on",
+        ));
+    };
     let mut style = Style::default();
     let mut columns = 1;
-    for pair in table.pairs::<Script, Script>() {
-        let (key, value) = pair?;
-        let Script::String(key) = key else { continue };
-        let key = key.to_str()?;
-        match &*key {
-            "kind" | "value" | "clicked" | "changed" => {}
-            "width" => style.width = Some(number(&key, &value)?.max(0.0)),
-            "height" => style.height = Some(number(&key, &value)?.max(0.0)),
-            "gap" => style.gap = Some(number(&key, &value)?.max(0.0)),
-            "padding" => style.padding = Some(number(&key, &value)?.max(0.0)),
-            "radius" => style.radius = Some(number(&key, &value)?.max(0.0)),
-            "size" => style.size = Some(number(&key, &value)?.clamp(1.0, 500.0)),
-            "opacity" => style.opacity = Some(number(&key, &value)?.clamp(0.0, 1.0)),
-            "columns" => columns = number(&key, &value)?.max(1.0) as usize,
-            "color" => style.color = Some(color(&key, &value)?),
-            "background" => style.background = Some(color(&key, &value)?),
-            "disabled" => style.disabled = value == Script::Boolean(true),
-            "wrap" => style.wrap = value == Script::Boolean(true),
+    for (key, value) in table {
+        if *value == Var::Nil {
+            continue;
+        }
+        match key.as_str() {
+            "kind" | "value" | "clicked" | "changed" | "children" => {}
+            "width" => style.width = Some(number(key, value)?.max(0.0)),
+            "height" => style.height = Some(number(key, value)?.max(0.0)),
+            "gap" => style.gap = Some(number(key, value)?.max(0.0)),
+            "padding" => style.padding = Some(number(key, value)?.max(0.0)),
+            "radius" => style.radius = Some(number(key, value)?.max(0.0)),
+            "size" => style.size = Some(number(key, value)?.clamp(1.0, 500.0)),
+            "opacity" => style.opacity = Some(number(key, value)?.clamp(0.0, 1.0)),
+            "columns" => columns = number(key, value)?.max(1.0) as usize,
+            "color" => style.color = Some(color(key, value)?),
+            "background" => style.background = Some(color(key, value)?),
+            "disabled" => style.disabled = *value == Var::Bool(true),
+            "wrap" => style.wrap = *value == Var::Bool(true),
             "align" => {
-                let Script::String(place) = &value else {
-                    return wrong(&key, "text");
-                };
-                style.align = Some(match &*place.to_str()? {
+                style.align = Some(match place(key, value)? {
                     "left" | "top" => 0.0,
                     "center" => 0.5,
                     "right" | "bottom" => 1.0,
@@ -331,56 +311,46 @@ fn read(table: &Table, deeper: usize, left: &mut usize) -> Result<Element> {
                     }
                 });
             }
-            _ => return Err(unknown(&key, &STYLES)),
+            _ => return Err(unknown(key, &STYLES)),
         }
     }
-    let mut found = Vec::new();
-    for pair in table.pairs::<Script, Script>() {
-        match pair? {
-            (Script::Integer(place), child) => found.push((place as f64, child)),
-            (Script::Number(place), child) => found.push((place, child)),
-            _ => {}
-        }
-    }
-    found.sort_by(|(a, _), (b, _)| a.total_cmp(b));
     let mut children = Vec::new();
-    for (_, child) in found {
+    for child in table.get("children").map_or(Ok(&[][..]), Var::list)? {
         match child {
-            Script::Table(child) => children.push(read(&child, deeper, left)?),
-            Script::Boolean(false) => {}
-            other => {
-                return Err(Error::runtime(format!(
-                    "expected an element, found {}",
-                    other.type_name()
-                )));
-            }
+            Var::Table(_) => children.push(read(child, deeper, left)?),
+            Var::Bool(false) | Var::Nil => {}
+            other => return Err(other.mismatch("an element")),
         }
     }
-    let text = |value: &Script| -> Result<String> {
-        match value {
-            Script::String(_) | Script::Number(_) | Script::Integer(_) | Script::Boolean(_) => {
-                Ok(value.to_string()?.chars().take(LONGEST_TEXT).collect())
-            }
-            _ => wrong("the text", "text"),
-        }
+    let nothing = Var::Nil;
+    let value = table.get("value").unwrap_or(&nothing);
+    let text = |value: &Var| -> Result<String> {
+        let text = match value {
+            Var::Text(text) => text.clone(),
+            Var::Number(number) => number.to_string(),
+            Var::Bool(value) => value.to_string(),
+            _ => return wrong("the text", "text"),
+        };
+        Ok(text.chars().take(LONGEST_TEXT).collect())
     };
+    let answer = |name: &str| function(name, table.get(name).unwrap_or(&nothing));
     let kind = match kind.as_str() {
         "column" => Kind::Column,
         "row" => Kind::Row,
         "grid" => Kind::Grid(columns),
         "stack" => Kind::Stack,
-        "text" => Kind::Text(text(&value)?),
-        "bar" => Kind::Bar(number("the value", &value)?.clamp(0.0, 1.0)),
-        "image" => Kind::Image(text(&value)?),
+        "text" => Kind::Text(text(value)?),
+        "bar" => Kind::Bar(number("the value", value)?.clamp(0.0, 1.0)),
+        "image" => Kind::Image(text(value)?),
         "space" => {
-            let size = number("the size", &value)?.max(0.0);
+            let size = number("the size", value)?.max(0.0);
             style.width = style.width.or(Some(size));
             style.height = style.height.or(Some(size));
             Kind::Space
         }
         "button" => {
-            let inside = match &value {
-                Script::Table(inside) => read(inside, deeper, left)?,
+            let inside = match value {
+                Var::Table(_) => read(value, deeper, left)?,
                 value => Element {
                     kind: Kind::Text(text(value)?),
                     style: Style {
@@ -392,11 +362,11 @@ fn read(table: &Table, deeper: usize, left: &mut usize) -> Result<Element> {
                 },
             };
             children.insert(0, inside);
-            Kind::Button(function("clicked", &table.raw_get("clicked")?)?)
+            Kind::Button(answer("clicked")?)
         }
         "slider" => Kind::Slider(
-            number("the value", &value)?.clamp(0.0, 1.0),
-            function("changed", &table.raw_get("changed")?)?,
+            number("the value", value)?.clamp(0.0, 1.0),
+            answer("changed")?,
         ),
         other => return Err(unknown(other, &KINDS)),
     };

@@ -1,16 +1,35 @@
-mod api;
-mod convert;
+#[cfg(feature = "compiled")]
+mod builder;
+#[cfg(feature = "compiled")]
+mod compiled;
+mod core;
 mod host;
-mod input;
+#[cfg(feature = "javascript")]
+mod javascript;
+#[cfg(feature = "compiled")]
+mod kits;
+mod language;
+mod luau;
 mod note;
+mod problem;
+#[cfg(feature = "python")]
+mod python;
 mod runner;
+mod runtime;
 mod saves;
 mod types;
 mod ui;
+mod var;
 mod watchdog;
 
+#[cfg(feature = "compiled")]
+pub use builder::Builder;
+#[cfg(feature = "compiled")]
+pub use compiled::program_file;
 pub use host::{Message, Side, Sound, View};
+pub use language::{Language, is_script};
 pub use note::Note;
+pub use problem::Problem;
 pub use runner::{ScriptRunner, SharedMovement};
 pub use types::definitions;
 pub use ui::{Element, Kind, Panel, Style, UiChange, UiEvent};

@@ -16,3 +16,20 @@ log.workspace = true
 mlua.workspace = true
 ron.workspace = true
 serde.workspace = true
+rquickjs = { workspace = true, optional = true }
+rustpython-vm = { workspace = true, optional = true }
+rustpython-ruff_python_parser = { workspace = true, optional = true }
+swc_common = { workspace = true, optional = true }
+swc_ts_fast_strip = { workspace = true, optional = true }
+wasmtime = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+rustpython-host_env = { workspace = true, optional = true }
+windows-sys = { workspace = true, optional = true }
+
+[features]
+default = ["python", "javascript", "typescript", "compiled"]
+python = ["dep:rustpython-vm", "dep:rustpython-ruff_python_parser", "dep:rustpython-host_env", "dep:windows-sys"]
+javascript = ["dep:rquickjs"]
+typescript = ["javascript", "dep:swc_common", "dep:swc_ts_fast_strip"]
+compiled = ["dep:wasmtime"]

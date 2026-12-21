@@ -1,19 +1,10 @@
 use std::collections::BTreeMap;
 
 use glam::Vec3;
-use mlua::{Error, Lua, Result, Table, Value as Script};
 use narcoleptic_ecs::Entity;
-use narcoleptic_scene::Datum;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    api::Handle,
-    convert::{from_vector, vector},
-    host::Host,
-};
-
 const DEEPEST: usize = 16;
-const MOST_ITEMS: usize = 10_000;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub enum Note {
@@ -29,95 +20,6 @@ pub enum Note {
 }
 
 impl Note {
-    pub fn from_script(value: &Script) -> Result<Self> {
-        let mut left = MOST_ITEMS;
-        Self::read_script(value, DEEPEST, &mut left)
-    }
-
-    fn read_script(value: &Script, deeper: usize, left: &mut usize) -> Result<Self> {
-        *left = left
-            .checked_sub(1)
-            .ok_or_else(|| Error::runtime("this is too much at once"))?;
-        Ok(match value {
-            Script::Nil => Self::Nil,
-            Script::Boolean(value) => Self::Bool(*value),
-            Script::Number(value) => Self::Number(*value),
-            Script::Integer(value) => Self::Number(*value as f64),
-            Script::String(text) => Self::Text(text.to_str()?.to_owned()),
-            Script::Vector(value) => Self::Vector(from_vector(*value)),
-            Script::UserData(data) if data.is::<Handle>() => {
-                Self::Entity(data.borrow::<Handle>()?.0.to_bits())
-            }
-            Script::Table(table) => {
-                let deeper = deeper
-                    .checked_sub(1)
-                    .ok_or_else(|| Error::runtime("these tables are nested too deeply"))?;
-                let length = table.raw_len();
-                if length > 0 {
-                    let mut items = Vec::new();
-                    for item in table.sequence_values::<Script>() {
-                        items.push(Self::read_script(&item?, deeper, left)?);
-                    }
-                    if table.pairs::<Script, Script>().count() != items.len() {
-                        return Err(Error::runtime(
-                            "a table has to be either a list or use only text as keys",
-                        ));
-                    }
-                    return Ok(Self::List(items));
-                }
-                let mut items = BTreeMap::new();
-                for pair in table.pairs::<Script, Script>() {
-                    let (key, item) = pair?;
-                    let Script::String(key) = key else {
-                        return Err(Error::runtime(
-                            "a table has to be either a list or use only text as keys",
-                        ));
-                    };
-                    let item = Self::read_script(&item, deeper, left)?;
-                    items.insert(key.to_str()?.to_owned(), item);
-                }
-                Self::Table(items)
-            }
-            other => {
-                return Err(Error::runtime(format!(
-                    "a {} can't be sent or saved",
-                    other.type_name()
-                )));
-            }
-        })
-    }
-
-    pub fn to_script(&self, lua: &Lua, host: &Host) -> Result<Script> {
-        Ok(match self {
-            Self::Nil => Script::Nil,
-            Self::Bool(value) => Script::Boolean(*value),
-            Self::Number(value) => Script::Number(*value),
-            Self::Text(text) => Script::String(lua.create_string(text)?),
-            Self::Vector(value) => Script::Vector(vector(*value)),
-            Self::Entity(bits) => {
-                let entity = Entity::from_bits(*bits);
-                if !host.world.borrow().contains(entity) {
-                    return Ok(Script::Nil);
-                }
-                host.handle(lua, entity)?
-            }
-            Self::List(items) => {
-                let table = lua.create_table_with_capacity(items.len(), 0)?;
-                for (i, item) in items.iter().enumerate() {
-                    table.raw_set(i + 1, item.to_script(lua, host)?)?;
-                }
-                Script::Table(table)
-            }
-            Self::Table(items) => {
-                let table = lua.create_table_with_capacity(0, items.len())?;
-                for (name, item) in items {
-                    table.raw_set(name.as_str(), item.to_script(lua, host)?)?;
-                }
-                Script::Table(table)
-            }
-        })
-    }
-
     pub fn map_entities(&mut self, change: &mut impl FnMut(Entity) -> Option<Entity>) {
         match self {
             Self::Entity(bits) => {
@@ -138,6 +40,18 @@ impl Note {
             Self::List(items) => items.iter().any(Self::mentions_entities),
             Self::Table(items) => items.values().any(Self::mentions_entities),
             _ => false,
+        }
+    }
+
+    pub fn is_too_deep(&self) -> bool {
+        self.depth() > DEEPEST
+    }
+
+    fn depth(&self) -> usize {
+        match self {
+            Self::List(items) => 1 + items.iter().map(Self::depth).max().unwrap_or(0),
+            Self::Table(items) => 1 + items.values().map(Self::depth).max().unwrap_or(0),
+            _ => 0,
         }
     }
 
@@ -240,37 +154,6 @@ impl Note {
             _ => return None,
         })
     }
-}
-
-pub fn datum_to_script(lua: &Lua, host: &Host, datum: &Datum) -> Result<Script> {
-    Ok(match datum {
-        Datum::Bool(value) => Script::Boolean(*value),
-        Datum::Number(value) => Script::Number(*value),
-        Datum::Text(text) => Script::String(lua.create_string(text)?),
-        Datum::Vector(value) => Script::Vector(vector(*value)),
-        Datum::Entity(entity) => host.handle(lua, *entity)?,
-    })
-}
-
-pub fn state_from_script(table: &Table) -> Result<BTreeMap<String, Datum>> {
-    let mut state = BTreeMap::new();
-    for pair in table.pairs::<String, Script>() {
-        let (name, value) = pair?;
-        let datum = match Note::from_script(&value)? {
-            Note::Bool(value) => Datum::Bool(value),
-            Note::Number(value) if value.is_finite() => Datum::Number(value),
-            Note::Text(text) => Datum::Text(text),
-            Note::Vector(value) if value.is_finite() => Datum::Vector(value),
-            Note::Entity(bits) => Datum::Entity(Entity::from_bits(bits)),
-            _ => {
-                return Err(Error::runtime(format!(
-                    "state.{name} has to be true, false, a number, text, a vector or an entity"
-                )));
-            }
-        };
-        state.insert(name, datum);
-    }
-    Ok(state)
 }
 
 #[cfg(test)]

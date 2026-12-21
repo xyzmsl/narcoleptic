@@ -1,134 +1,71 @@
 use std::{
     cell::{Ref, RefCell},
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet, btree_map::Entry},
     path::PathBuf,
     rc::Rc,
 };
 
-use mlua::{Error, Function, IntoLuaMulti, Lua, Table, Value};
 use narcoleptic_assets::Assets;
 use narcoleptic_ecs::{Entity, Registry, World};
 use narcoleptic_physics::{Body, History, Movement, Physics, PlayerIntent};
 use narcoleptic_scene::{Parent, Scripts, despawn_tree};
 
 use crate::{
-    api::{self, Rotation},
-    convert::{from_vector, vector},
     host::{Host, Key, Message, Side, Sound, View},
-    input::InputRef,
-    note::{datum_to_script, state_from_script},
+    language::{Language, is_script},
+    luau::Luau,
+    problem::{Problem, Result, problem},
+    runtime::{Event, Events, Runtime},
     ui::{Kind, Panel, UiChange, UiEvent},
-    watchdog::Watchdog,
+    var::Var,
 };
 
-const MEMORY: usize = 64 << 20;
+const MOST_IDLE_FUNCTIONS: usize = 1000;
 const TICKS_BETWEEN_LOOKS: u32 = 30;
 const DEEPEST_FAMILY: usize = 64;
-const FASTEST: f32 = 1000.0;
-const LARGEST_STATE: usize = 32;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Event {
-    Start,
-    Tick,
-    Frame,
-    Touched,
-    Left,
-    Used,
-    Message,
-    Joined,
-    Leaving,
-    Move,
-    Removed,
-}
-
-impl Event {
-    const ALL: [Self; 11] = [
-        Self::Start,
-        Self::Tick,
-        Self::Frame,
-        Self::Touched,
-        Self::Left,
-        Self::Used,
-        Self::Message,
-        Self::Joined,
-        Self::Leaving,
-        Self::Move,
-        Self::Removed,
-    ];
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Start => "start",
-            Self::Tick => "tick",
-            Self::Frame => "frame",
-            Self::Touched => "touched",
-            Self::Left => "left",
-            Self::Used => "used",
-            Self::Message => "message",
-            Self::Joined => "joined",
-            Self::Leaving => "leaving",
-            Self::Move => "move",
-            Self::Removed => "removed",
-        }
-    }
-}
-
-struct Class {
-    inherit: Table,
-    callbacks: [Option<Function>; Event::ALL.len()],
-}
 
 struct Running {
-    this: Table,
+    id: u32,
     started: bool,
     stopped: bool,
 }
 
 pub struct ScriptRunner {
     running: BTreeMap<Key, Running>,
-    classes: BTreeMap<Rc<str>, Option<Class>>,
+    classes: BTreeMap<Rc<str>, Option<Events>>,
+    runtimes: BTreeMap<Language, Option<Box<dyn Runtime>>>,
     host: Rc<Host>,
-    watchdog: Watchdog,
     reported: HashSet<String>,
     problem: Option<String>,
     ticks: u32,
-    movement: Option<Table>,
     broken: BTreeSet<Rc<str>>,
-    lua: Lua,
+    next: u32,
 }
 
 impl Drop for ScriptRunner {
     fn drop(&mut self) {
-        self.host.handles.borrow_mut().take();
-        self.host.modules.borrow_mut().clear();
         self.host.panels.borrow_mut().clear();
+        self.host.memory.borrow_mut().clear();
     }
 }
 
 impl ScriptRunner {
     pub fn new(side: Side, registry: Registry, assets: Rc<Assets>) -> Self {
-        let lua = Lua::new();
         let host = Rc::new(Host::new(side, registry, assets));
         if side == Side::Client {
             let physics = Rc::new(RefCell::new(Physics::follower()));
             *host.physics.borrow_mut() = Some(physics);
         }
-        let movement = api::install(&lua, &host)
-            .and_then(|()| lua.set_memory_limit(MEMORY))
-            .and_then(|_| api::movement(&lua))
-            .expect("a new script environment can always be set up");
         Self {
             running: BTreeMap::new(),
             classes: BTreeMap::new(),
-            watchdog: Watchdog::new(&lua),
+            runtimes: BTreeMap::new(),
             host,
             reported: HashSet::new(),
             problem: None,
             ticks: 0,
-            movement: (side == Side::Movement).then_some(movement),
             broken: BTreeSet::new(),
-            lua,
+            next: 0,
         }
     }
 
@@ -219,7 +156,11 @@ impl ScriptRunner {
     }
 
     pub fn memory(&self) -> usize {
-        self.lua.used_memory()
+        self.runtimes
+            .values()
+            .flatten()
+            .map(|runtime| runtime.memory())
+            .sum()
     }
 
     pub fn len(&self) -> usize {
@@ -232,8 +173,11 @@ impl ScriptRunner {
 
     pub fn refresh(&mut self) {
         self.ticks += 1;
-        if self.ticks.is_multiple_of(TICKS_BETWEEN_LOOKS) && self.host.files_changed() {
-            self.reload();
+        if self.ticks.is_multiple_of(TICKS_BETWEEN_LOOKS) {
+            let changed = self.host.changed();
+            if !changed.is_empty() {
+                self.reload(&changed);
+            }
         }
     }
 
@@ -243,6 +187,7 @@ impl ScriptRunner {
             scripts.host.stale.set(true);
             scripts.refresh();
             scripts.sync();
+            scripts.forget_functions();
             let keys: Vec<Key> = scripts.running.keys().cloned().collect();
             for key in keys {
                 if let Some(Some(_)) = scripts.classes.get(&key.1)
@@ -250,9 +195,9 @@ impl ScriptRunner {
                     && !running.started
                 {
                     running.started = true;
-                    scripts.call(&key, Event::Start, ());
+                    scripts.call(&key, Event::Start, Vec::new());
                 }
-                scripts.call(&key, Event::Tick, dt);
+                scripts.call(&key, Event::Tick, vec![dt.into()]);
             }
             let time = &scripts.host.time;
             time.set(time.get() + f64::from(dt));
@@ -269,11 +214,11 @@ impl ScriptRunner {
                 .iter()
                 .filter(|(_, running)| running.started);
             let keys: Vec<Key> = started
-                .filter(|((_, file), _)| scripts.callback(file, Event::Frame).is_some())
+                .filter(|((_, file), _)| scripts.hears(file, Event::Frame))
                 .map(|(key, _)| key.clone())
                 .collect();
             for key in keys {
-                scripts.call(&key, Event::Frame, dt);
+                scripts.call(&key, Event::Frame, vec![dt.into()]);
             }
         });
         self.host.alpha.set(None);
@@ -286,16 +231,11 @@ impl ScriptRunner {
             if keys.is_empty() {
                 return;
             }
-            let arguments = message.data.to_script(&scripts.lua, &scripts.host);
-            let player = message.player.unwrap_or(Entity::NONE);
-            let player = scripts.host.handle(&scripts.lua, player);
-            match arguments.and_then(|data| Ok((message.name.clone(), data, player?))) {
-                Ok(arguments) => {
-                    for key in keys {
-                        scripts.call(&key, Event::Message, arguments.clone());
-                    }
-                }
-                Err(error) => scripts.report("message", &error),
+            let data = scripts.host.from_note(&message.data);
+            let player = Var::from(message.player.unwrap_or(Entity::NONE));
+            for key in keys {
+                let arguments = vec![message.name.clone().into(), data.clone(), player.clone()];
+                scripts.call(&key, Event::Message, arguments);
             }
         });
     }
@@ -307,16 +247,13 @@ impl ScriptRunner {
             Event::Leaving
         };
         self.with(world, |scripts| {
-            let Ok(player) = scripts.host.handle(&scripts.lua, player) else {
-                return;
-            };
             let started = scripts
                 .running
                 .iter()
                 .filter(|(_, running)| running.started);
             let keys: Vec<Key> = started.map(|(key, _)| key.clone()).collect();
             for key in keys {
-                scripts.call(&key, event, player.clone());
+                scripts.call(&key, event, vec![player.into()]);
             }
         });
     }
@@ -339,19 +276,26 @@ impl ScriptRunner {
                 },
             };
             let Some(call) = found else { return };
-            (call, panel.owner.clone())
+            (call, panel.owner.clone(), panel.language)
         };
         let value = match event.change {
             UiChange::Moved(value) => Some(value),
             _ => None,
         };
         self.with(world, |scripts| {
-            let (call, owner) = call;
-            *scripts.host.running.borrow_mut() = owner;
-            let (result, _) = scripts.watchdog.watch(|| call.call::<()>(value));
+            let (call, owner, language) = call;
+            let running = owner.as_ref().and_then(|owner| scripts.running.get(owner));
+            if running.is_some_and(|running| running.stopped) {
+                return;
+            }
+            *scripts.host.running.borrow_mut() = owner.clone();
+            let result = scripts.runtime(language).and_then(|r| r.answer(&call, value));
             *scripts.host.running.borrow_mut() = None;
             if let Err(error) = result {
                 scripts.report("ui", &error);
+                if let Some(owner) = owner.filter(|_| error.fatal) {
+                    scripts.stop(&owner);
+                }
             }
         });
     }
@@ -361,61 +305,35 @@ impl ScriptRunner {
             .range((entity, Rc::from(""))..)
             .take_while(|((other, _), _)| *other == entity)
             .map(|(key, _)| key.clone())
-            .filter(|(_, file)| self.callback(file, event).is_some())
+            .filter(|(_, file)| self.hears(file, event))
             .collect()
     }
 
-    fn move_character(
-        &mut self,
-        file: &Rc<str>,
-        character: Entity,
-        body: &mut Body,
-    ) -> mlua::Result<bool> {
-        let Some(callback) = self.callback(file, Event::Move).cloned() else {
-            return Ok(false);
-        };
-        let Some(Some(class)) = self.classes.get(file) else {
-            return Ok(false);
-        };
-        let this = self.lua.create_table()?;
-        this.raw_set("entity", self.host.handle(&self.lua, character)?)?;
-        this.raw_set("position", vector(body.feet))?;
-        this.raw_set("velocity", vector(body.motion.velocity))?;
-        this.raw_set("grounded", body.motion.grounded)?;
-        this.raw_set("rotation", Rotation(body.rotation))?;
-        let state = self.lua.create_table()?;
-        for (name, datum) in &body.state {
-            let value = datum_to_script(&self.lua, &self.host, datum)?;
-            state.raw_set(name.as_str(), value)?;
+    fn move_character(&mut self, file: &Rc<str>, character: Entity, body: &mut Body) -> bool {
+        if !self.hears(file, Event::Move) {
+            return false;
         }
-        this.raw_set("state", state)?;
-        this.set_metatable(Some(class.inherit.clone()))?;
-        let dt = self.host.dt.get();
-        let arguments = (this.clone(), InputRef::Current, dt);
-        let (result, late) = self.watchdog.watch(|| callback.call::<()>(arguments));
-        if let Err(error) = result {
-            if late || is_out_of_memory(&error) {
-                log::error!("{file} was stopped until it changes");
-                self.broken.insert(file.clone());
+        self.host.body.borrow_mut().clone_from(body);
+        *self.host.running.borrow_mut() = Some((character, file.clone()));
+        let result = self
+            .runtime_of(file)
+            .and_then(|runtime| runtime.steer(file, character))
+            .and_then(|()| self.host.finish_steering());
+        *self.host.running.borrow_mut() = None;
+        match result {
+            Ok(()) => {
+                std::mem::swap(body, &mut self.host.body.borrow_mut());
+                true
             }
-            return Err(error);
+            Err(error) => {
+                self.report("move", &error);
+                if error.fatal {
+                    log::error!("{file} was stopped until it changes");
+                    self.broken.insert(file.clone());
+                }
+                false
+            }
         }
-        let velocity = from_vector(this.raw_get("velocity")?);
-        if !velocity.is_finite() {
-            return Err(Error::runtime("self.velocity is not usable"));
-        }
-        let rotation: mlua::UserDataRef<Rotation> = this.raw_get("rotation")?;
-        let state = state_from_script(&this.raw_get("state")?)?;
-        if state.len() > LARGEST_STATE {
-            return Err(Error::runtime(format!(
-                "self.state can hold up to {LARGEST_STATE} values"
-            )));
-        }
-        body.motion.velocity = velocity.clamp_length_max(FASTEST);
-        body.motion.grounded = this.raw_get("grounded")?;
-        body.rotation = api::valid(&rotation)?;
-        body.state = state;
-        Ok(true)
     }
 
     pub fn touched(&mut self, world: &mut World, entity: Entity, other: Entity, began: bool) {
@@ -438,12 +356,8 @@ impl ScriptRunner {
         for _ in 0..DEEPEST_FAMILY {
             let keys = self.listening(next, event);
             if !keys.is_empty() {
-                let other = match self.host.handle(&self.lua, other) {
-                    Ok(other) => other,
-                    Err(error) => return self.report(event.name(), &error),
-                };
                 for key in keys {
-                    self.call(&key, event, other.clone());
+                    self.call(&key, event, vec![other.into()]);
                 }
                 return;
             }
@@ -455,43 +369,99 @@ impl ScriptRunner {
         }
     }
 
-    fn callback(&self, file: &Rc<str>, event: Event) -> Option<&Function> {
-        self.classes.get(file)?.as_ref()?.callbacks[event as usize].as_ref()
+    fn hears(&self, file: &Rc<str>, event: Event) -> bool {
+        matches!(self.classes.get(file), Some(Some(events)) if events.has(event))
     }
 
-    fn call(&mut self, key: &Key, event: Event, arguments: impl IntoLuaMulti) {
+    fn runtime_of(&mut self, file: &str) -> Result<&mut Box<dyn Runtime>> {
+        let language = Language::of(file).filter(|_| is_script(file));
+        let language = language.ok_or_else(|| {
+            let endings = Language::ALL.map(|language| format!(".{}", language.ending()));
+            problem(format!(
+                "{file} is not a script. The name has to end in {}",
+                endings.join(", ")
+            ))
+        })?;
+        self.runtime(language)
+    }
+
+    fn runtime(&mut self, language: Language) -> Result<&mut Box<dyn Runtime>> {
+        self.host.language.set(language);
+        let runtime = match self.runtimes.entry(language.engine()) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(empty) => {
+                let new = start(language, &self.host)
+                    .inspect_err(|error| log::error!("{}: {error}", language.name()));
+                empty.insert(new.ok())
+            }
+        };
+        runtime
+            .as_mut()
+            .ok_or_else(|| problem(format!("{} is not available here", language.name())))
+    }
+
+    fn call(&mut self, key: &Key, event: Event, arguments: Vec<Var>) {
         let Some(running) = self.running.get(key) else {
             return;
         };
-        if running.stopped || !(event == Event::Removed || self.host.check(key.0).is_ok()) {
+        if running.stopped
+            || !self.hears(&key.1, event)
+            || !(event == Event::Removed || self.host.check(key.0).is_ok())
+        {
             return;
         }
-        let Some(callback) = self.callback(&key.1, event) else {
-            return;
-        };
-        let this = running.this.clone();
+        let id = running.id;
         *self.host.running.borrow_mut() = Some(key.clone());
-        let (result, late) = self
-            .watchdog
-            .watch(|| callback.call::<()>((this, arguments)));
+        let result = self
+            .runtime_of(&key.1)
+            .and_then(|runtime| runtime.call(id, &key.1, event, arguments));
         *self.host.running.borrow_mut() = None;
         let Err(error) = result else { return };
         self.report(event.name(), &error);
-        if late || is_out_of_memory(&error) {
-            log::error!("{} was stopped until it changes", key.1);
-            if let Some(running) = self.running.get_mut(key) {
-                running.stopped = true;
-            }
-            let _ = self.lua.gc_collect();
+        if error.fatal {
+            self.stop(key);
         }
     }
 
-    fn report(&mut self, doing: &str, error: &Error) {
-        let text = describe(error);
-        if self.reported.insert(text.clone()) {
-            log::error!("script error in {doing}: {text}");
+    fn stop(&mut self, key: &Key) {
+        log::error!("{} was stopped until it changes", key.1);
+        if let Some(running) = self.running.get_mut(key) {
+            running.stopped = true;
         }
-        self.problem = Some(text);
+    }
+
+    fn report(&mut self, doing: &str, error: &Problem) {
+        if self.reported.insert(error.text.clone()) {
+            log::error!("script error in {doing}: {error}");
+        }
+        self.problem = Some(error.text.clone());
+    }
+
+    fn forget_functions(&mut self) {
+        for (language, runtime) in &mut self.runtimes {
+            let Some(runtime) = runtime else { continue };
+            if runtime.functions() < MOST_IDLE_FUNCTIONS {
+                continue;
+            }
+            let mut used = BTreeSet::new();
+            for panel in self.host.panels.borrow().values() {
+                if panel.language.engine() == *language {
+                    panel.functions(&mut used);
+                }
+            }
+            runtime.keep_functions(&used);
+        }
+    }
+
+    fn clear_shown(&self, key: &Key) {
+        let stays = |owner: &Option<Key>| owner.as_ref() != Some(key);
+        let host = &self.host;
+        host.panels
+            .borrow_mut()
+            .retain(|_, panel| stays(&panel.owner));
+        host.screen
+            .borrow_mut()
+            .retain(|_, (owner, _)| stays(owner));
     }
 
     fn sync(&mut self) {
@@ -533,42 +503,43 @@ impl ScriptRunner {
             .collect();
         for key in old {
             if self.running.get(&key).is_some_and(|script| script.started) {
-                self.call(&key, Event::Removed, ());
+                self.call(&key, Event::Removed, Vec::new());
             }
-            self.running.remove(&key);
-            let stays = |owner: &Option<Key>| owner.as_ref() != Some(&key);
-            let host = &self.host;
-            host.panels
-                .borrow_mut()
-                .retain(|_, panel| stays(&panel.owner));
-            host.screen
-                .borrow_mut()
-                .retain(|_, (owner, _)| stays(owner));
+            self.clear_shown(&key);
+            if let Some(running) = self.running.remove(&key)
+                && let Ok(runtime) = self.runtime_of(&key.1)
+            {
+                runtime.forget(running.id);
+            }
         }
         for key in found {
-            if !self.running.contains_key(&key) {
-                match self.start(&key) {
-                    Ok(this) => {
-                        let running = Running {
-                            this,
-                            started: false,
-                            stopped: false,
-                        };
-                        self.running.insert(key, running);
-                    }
-                    Err(error) => self.report("start", &error),
-                }
+            if self.running.contains_key(&key) {
+                continue;
             }
+            let id = self.create(&key);
+            let running = Running {
+                id,
+                started: false,
+                stopped: false,
+            };
+            self.running.insert(key, running);
         }
     }
 
-    fn start(&self, key: &Key) -> mlua::Result<Table> {
-        let this = self.lua.create_table()?;
-        this.raw_set("entity", self.host.handle(&self.lua, key.0)?)?;
-        if let Some(Some(class)) = self.classes.get(&key.1) {
-            this.set_metatable(Some(class.inherit.clone()))?;
+    fn create(&mut self, key: &Key) -> u32 {
+        self.next += 1;
+        let id = self.next;
+        if let Some(Some(_)) = self.classes.get(&key.1) {
+            *self.host.running.borrow_mut() = Some(key.clone());
+            let created = self
+                .runtime_of(&key.1)
+                .and_then(|runtime| runtime.create(id, &key.1, key.0));
+            *self.host.running.borrow_mut() = None;
+            if let Err(error) = created {
+                self.report("start", &error);
+            }
         }
-        Ok(this)
+        id
     }
 
     fn remove_orphans(&mut self) {
@@ -591,56 +562,70 @@ impl ScriptRunner {
         created.retain(|&entity| world.contains(entity));
     }
 
-    fn load(&mut self, file: &str) -> Option<Class> {
-        let (result, _) = self
-            .watchdog
-            .watch(|| match self.host.run_file(&self.lua, file)? {
-                Value::Table(module) => {
-                    let inherit = self.lua.create_table()?;
-                    inherit.raw_set("__index", &module)?;
-                    if let Some(movement) = &self.movement
-                        && module.metatable().is_none()
-                    {
-                        let more = self.lua.create_table()?;
-                        more.raw_set("__index", movement)?;
-                        module.set_metatable(Some(more))?;
-                    }
-                    let mut callbacks = [const { None }; Event::ALL.len()];
-                    for event in Event::ALL {
-                        callbacks[event as usize] = module.raw_get(event.name())?;
-                    }
-                    Ok(Class { inherit, callbacks })
-                }
-                other => Err(Error::runtime(format!(
-                    "{file} has to return a table, but it returned {}",
-                    other.type_name()
-                ))),
-            });
-        result
+    fn load(&mut self, file: &str) -> Option<Events> {
+        let loaded = self
+            .runtime_of(file)
+            .and_then(|runtime| runtime.load(file));
+        loaded
             .inspect_err(|error| self.report("loading", error))
             .ok()
     }
 
-    fn reload(&mut self) {
-        self.host.files.borrow_mut().clear();
-        self.host.modules.borrow_mut().clear();
+    fn reload(&mut self, changed: &BTreeSet<Language>) {
+        self.host.forget_files(changed);
         self.reported.clear();
         self.broken.clear();
         self.problem = None;
-        let files: Vec<Rc<str>> = self.classes.keys().cloned().collect();
-        for file in files {
-            let Some(class) = self.load(&file) else {
-                continue;
-            };
-            for ((_, _), running) in self.running.iter_mut().filter(|((_, f), _)| *f == file) {
-                running.stopped = false;
-                if let Err(error) = running.this.set_metatable(Some(class.inherit.clone())) {
-                    log::error!("{file} could not be reloaded: {error}");
-                }
+        for language in changed {
+            if let Ok(runtime) = self.runtime(*language) {
+                runtime.reload();
             }
-            self.classes.insert(file, Some(class));
+        }
+        let files: Vec<Rc<str>> = self
+            .classes
+            .keys()
+            .filter(|file| {
+                let language = Language::of(file).map(Language::engine);
+                language.is_some_and(|language| changed.contains(&language))
+            })
+            .cloned()
+            .collect();
+        for file in files {
+            let keys = self.running.keys().filter(|(_, other)| *other == file);
+            let keys: Vec<Key> = keys.cloned().collect();
+            let loaded = self.load(&file);
+            if loaded.is_none() && !Language::of(&file).is_some_and(Language::is_compiled) {
+                continue;
+            }
+            let known = self.classes.insert(file.clone(), loaded).flatten();
+            for key in keys {
+                self.renew(&key, known.is_some());
+            }
         }
         log::info!("scripts reloaded");
+    }
+
+    fn renew(&mut self, key: &Key, known: bool) {
+        let Some(running) = self.running.get_mut(key) else {
+            return;
+        };
+        running.stopped = false;
+        let id = running.id;
+        let renewed = self
+            .runtime_of(&key.1)
+            .and_then(|runtime| Ok(known && runtime.renew(id, &key.1)?));
+        match renewed {
+            Ok(true) => {}
+            Ok(false) => {
+                self.clear_shown(key);
+                let id = self.create(key);
+                if let Some(running) = self.running.get_mut(key) {
+                    running.id = id;
+                    running.started = false;
+                }
+            }
+            Err(error) => self.report("loading", &error),
+        }
     }
 }
 
@@ -673,10 +658,7 @@ impl Movement for ScriptRunner {
                 let class = scripts.load(&file);
                 scripts.classes.insert(file.clone(), class);
             }
-            match scripts.move_character(&file, character, body) {
-                Ok(moved) => steered = moved,
-                Err(error) => scripts.report("move", &error),
-            }
+            steered = scripts.move_character(&file, character, body);
         });
         steered
     }
@@ -699,36 +681,23 @@ impl Movement for SharedMovement {
     }
 }
 
-fn is_out_of_memory(error: &Error) -> bool {
-    match error {
-        Error::MemoryError(_) => true,
-        Error::CallbackError { cause, .. } => is_out_of_memory(cause),
-        _ => false,
-    }
-}
-
-fn describe(error: &Error) -> String {
-    let (text, trace) = match error {
-        Error::CallbackError { traceback, cause } => (describe(cause), traceback.clone()),
-        other => {
-            let text = other.to_string();
-            let text = text.strip_prefix("runtime error: ").unwrap_or(&text);
-            match text.split_once("\nstack traceback:") {
-                Some((text, trace)) => (text.to_owned(), trace.to_owned()),
-                None => (text.to_owned(), String::new()),
-            }
+fn start(language: Language, host: &Rc<Host>) -> Result<Box<dyn Runtime>> {
+    match language {
+        Language::Luau => Luau::new(host.clone())
+            .map(|luau| Box::new(luau) as _)
+            .map_err(|error| problem(error.to_string())),
+        #[cfg(feature = "javascript")]
+        Language::JavaScript | Language::TypeScript => {
+            Ok(Box::new(crate::javascript::JavaScript::new(host.clone())?))
         }
-    };
-    if text.contains(".luau:") {
-        return text;
-    }
-    let place = trace.lines().find_map(|line| {
-        let line = line.trim();
-        line.contains(".luau:")
-            .then(|| line.split(": in ").next().unwrap_or(line).to_owned())
-    });
-    match place {
-        Some(place) => format!("{}: {text}", place.trim_end_matches(':')),
-        None => text,
+        #[cfg(feature = "python")]
+        Language::Python => Ok(Box::new(crate::python::Python::new(host.clone())?)),
+        #[cfg(feature = "compiled")]
+        Language::Rust | Language::Cpp => Ok(Box::new(crate::compiled::Compiled::new(
+            language,
+            host.clone(),
+        ))),
+        #[allow(unreachable_patterns)]
+        _ => Err(problem("this language is not part of this build")),
     }
 }
